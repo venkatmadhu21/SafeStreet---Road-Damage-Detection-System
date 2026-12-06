@@ -260,32 +260,20 @@ npm run build      # Build for production
 npm run preview    # Preview production build
 ```
 
-### Production Deployment
+### Production Deployment (Render + Vercel + MongoDB Atlas)
 
-#### Using PM2 (Recommended)
-```bash
-# Install PM2 globally
-npm install -g pm2
+- **Frontend** -> Vercel. Set `VITE_BACKEND_URL` to the Render service URL.
+- **Backend + ML models** -> Render, from `render.yaml` (Dashboard -> New -> Blueprint). It builds the root `Dockerfile`
+  (Node + Python/CPU PyTorch, CLIP baked in) and mounts a 1 GB disk at `/data` that caches downloaded model weights.
+- **Data** -> MongoDB Atlas (records and images in GridFS). Nothing important is kept on the server disk.
 
-# Start the application
-pm2 start ecosystem.config.js
+Set these in Render when the Blueprint asks: `MONGO_URI`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ALLOWED_ORIGINS` (your Vercel URL),
+`HF_TOKEN` (read token for the Hugging Face model repos), `EMAIL_PASSWORD`, `MAILGUN_API_KEY`, `MAILGUN_DOMAIN`.
+In Atlas -> Network Access, allow Render's outbound IPs (or `0.0.0.0/0` with a strong password).
 
-# Monitor
-pm2 monit
-```
-
-#### Using Docker
-```dockerfile
-# Dockerfile example
-FROM node:18-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm install
-COPY . .
-RUN npm run build
-EXPOSE 5000
-CMD ["npm", "start"]
-```
+The ML models need about 2 GB of RAM: use the Render **Standard** plan (or Pro if the service is OOM-killed).
+The first start downloads the model weights and warms the Python workers, so the first request can take a minute.
+After deploying, verify with `node BACKEND/scripts/smoke-test.mjs https://<your-service>.onrender.com <road-photo.jpg>`.
 
 ## 📊 Performance Optimization
 

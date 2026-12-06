@@ -1,0 +1,58 @@
+# Render Blueprint for the Inspectify backend (Express + Socket.IO + the Python ML workers).
+# The frontend stays on Vercel; MongoDB Atlas holds all records and images.
+#
+# Deploy: Render dashboard -> New -> Blueprint -> pick this repo -> fill in the variables marked "sync: false".
+services:
+  - type: web
+    name: inspectify-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # The ML stack needs memory: measured peak is ~0.7 GB (road check) + ~0.9 GB (damage analysis) + Node.
+    # "standard" = 2 GB RAM / 1 CPU is the minimum that works; use "pro" (4 GB) if the service gets OOM-killed.
+    # Free (512 MB) and Starter (512 MB) cannot run these models.
+    plan: standard
+    region: oregon            # pick the region closest to your Atlas cluster
+    healthCheckPath: /health
+    autoDeploy: true
+
+    # Cache for the downloaded model weights (~150 MB) so restarts and deploys don't download them again.
+    # Nothing else is stored on disk: records and images live in MongoDB Atlas.
+    disk:
+      name: model-cache
+      mountPath: /data
+      sizeGB: 1
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"            # Render's default port; must match what the server listens on
+      - key: MODEL_CACHE_DIR
+        value: /data/models
+      - key: OMP_NUM_THREADS      # 1 CPU shared by two model workers: avoid thread oversubscription
+        value: "1"
+      - key: MALLOC_ARENA_MAX     # keeps Python's memory from fragmenting upward
+        value: "2"
+      - key: HF_REPO_OWNER
+        value: venkatmadhu
+
+      # Secrets - Render asks for these when you create the Blueprint (they are never stored in git)
+      - key: MONGO_URI            # MongoDB Atlas connection string (records + images)
+        sync: false
+      - key: JWT_SECRET           # generated once by Render and kept stable across deploys
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ALLOWED_ORIGINS      # your Vercel URL, e.g. https://your-app.vercel.app (comma-separate several)
+        sync: false
+      - key: HF_TOKEN             # read token for the private Hugging Face model repos
+        sync: false
+      - key: EMAIL_PASSWORD       # Gmail app password used to send OTP emails
+        sync: false
+      - key: MAILGUN_API_KEY
+        sync: false
+      - key: MAILGUN_DOMAIN
+        sync: false
