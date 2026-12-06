@@ -36,6 +36,8 @@ import {
   FileText,
   BarChart as BarChartIcon
 } from "lucide-react";
+import { BACKEND_URL } from "../utils/apiConfig";
+import { getToken } from "../utils/auth";
 
 const Admin = () => {
   const [activeTab, setActiveTab] = useState("Dashboard");
@@ -98,7 +100,7 @@ const Admin = () => {
     
     // Verify with server if needed (for non-prefix admin users)
     if (!storedUserId.startsWith('admin_')) {
-      fetch('http://localhost:5000/api/verify-auth', {
+      fetch(`${BACKEND_URL}/api/verify-auth`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: storedUserId })
@@ -130,14 +132,14 @@ const Admin = () => {
     
     // Import socket.io-client dynamically
     import('socket.io-client').then(({ io }) => {
-      const socket = io('http://localhost:5000', {
+      const socket = io(`${BACKEND_URL}`, {
         transports: ['websocket', 'polling']
       });
       
       socket.on('connect', () => {
         console.log('Socket.IO connected in Admin');
         // Authenticate with the server using userId
-        socket.emit('authenticate', userId);
+        socket.emit('authenticate', getToken());
       });
       
       // Handle authentication response
@@ -190,8 +192,8 @@ const Admin = () => {
         // Only fetch stats for the current user if not an admin
         const isAdmin = userId.startsWith('admin_');
         const url = isAdmin 
-          ? "http://localhost:5000/report-stats" // Admin sees all stats
-          : `http://localhost:5000/api/report-stats?userId=${userId}`; // Regular users see only their stats
+          ? `${BACKEND_URL}/api/report-stats` // Admin sees all stats
+          : `${BACKEND_URL}/api/report-stats?userId=${userId}`; // Regular users see only their stats
         
         const response = await fetch(url);
         if (response.ok) {
@@ -221,8 +223,8 @@ const Admin = () => {
       try {
         const isAdmin = userId.startsWith('admin_');
         const url = isAdmin 
-          ? "http://localhost:5000/api/weekly-reports" 
-          : `http://localhost:5000/api/weekly-reports?userId=${userId}`;
+          ? `${BACKEND_URL}/api/weekly-reports` 
+          : `${BACKEND_URL}/api/weekly-reports?userId=${userId}`;
         
         const response = await fetch(url);
         if (response.ok) {
@@ -263,8 +265,8 @@ const Admin = () => {
       try {
         const isAdmin = userId.startsWith('admin_');
         const url = isAdmin 
-          ? "http://localhost:5000/api/damage-distribution" 
-          : `http://localhost:5000/api/damage-distribution?userId=${userId}`;
+          ? `${BACKEND_URL}/api/damage-distribution` 
+          : `${BACKEND_URL}/api/damage-distribution?userId=${userId}`;
         
         const response = await fetch(url);
         if (response.ok) {
@@ -301,8 +303,8 @@ const Admin = () => {
       try {
         const isAdmin = userId.startsWith('admin_');
         const url = isAdmin 
-          ? "http://localhost:5000/api/severity-breakdown" 
-          : `http://localhost:5000/api/severity-breakdown?userId=${userId}`;
+          ? `${BACKEND_URL}/api/severity-breakdown` 
+          : `${BACKEND_URL}/api/severity-breakdown?userId=${userId}`;
         
         const response = await fetch(url);
         if (response.ok) {
@@ -335,8 +337,8 @@ const Admin = () => {
       try {
         const isAdmin = userId.startsWith('admin_');
         const url = isAdmin 
-          ? "http://localhost:5000/api/recent-reports?limit=4" 
-          : `http://localhost:5000/api/recent-reports?userId=${userId}&limit=4`;
+          ? `${BACKEND_URL}/api/recent-reports?limit=4` 
+          : `${BACKEND_URL}/api/recent-reports?userId=${userId}&limit=4`;
         
         const response = await fetch(url);
         if (response.ok) {

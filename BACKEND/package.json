@@ -4,10 +4,7 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "start-model-api": "node model_api.js",
-    "build": "chmod +x vercel-build.sh && ./vercel-build.sh",
-    "vercel-build": "pip install -r vercel-requirements.txt"
+    "start": "node server.js"
   },
   "dependencies": {
     "axios": "^1.9.0",
@@ -16,6 +13,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "form-data": "^4.0.2",
+    "jsonwebtoken": "^9.0.3",
     "mongoose": "^8.14.1",
     "multer": "^1.4.5-lts.2",
     "nodemailer": "^6.10.0",

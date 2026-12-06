@@ -3,6 +3,7 @@ import Sidebar from '../components/Sidebar';
 import RoadIssueMap from '../components/RoadIssueMap';
 import { MapPin, Info } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { clearSession, isAdminSession } from "../utils/auth";
 
 const MapView = () => {
   const navigate = useNavigate();
@@ -19,7 +20,7 @@ const MapView = () => {
       setUserId(storedUserId);
       
       // Check if user is admin and redirect if not
-      const isAdmin = storedUserId.startsWith('admin_');
+      const isAdmin = isAdminSession();
       if (!isAdmin) {
         console.log("Non-admin user detected in Map component, redirecting to user dashboard");
         navigate('/user');

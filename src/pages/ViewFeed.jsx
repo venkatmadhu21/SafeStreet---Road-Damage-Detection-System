@@ -23,6 +23,7 @@ import {
   BarChart
 } from 'lucide-react';
 import Sidebar from "../components/Sidebar";
+import { BACKEND_URL } from "../utils/apiConfig";
 
 const ViewFeed = () => {
   const navigate = useNavigate();
@@ -117,7 +118,7 @@ const ViewFeed = () => {
       
       try {
         // Try to fetch from API first
-        const response = await fetch('http://localhost:5000/api/feedbacks');
+        const response = await fetch(`${BACKEND_URL}/api/feedbacks`);
         if (response.ok) {
           const data = await response.json();
           // Ensure each feedback has a completed property
@@ -209,7 +210,7 @@ const ViewFeed = () => {
       
       try {
         // Try API call to update feedback status
-        const response = await fetch(`http://localhost:5000/api/feedbacks/${id}`, {
+        const response = await fetch(`${BACKEND_URL}/api/feedbacks/${id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -239,7 +240,7 @@ const ViewFeed = () => {
       if (feedback.userId) {
         try {
           // Try to send notification to the user
-          await fetch('http://localhost:5000/api/user-notification', {
+          await fetch(`${BACKEND_URL}/api/user-notification`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -287,7 +288,7 @@ const ViewFeed = () => {
       
       try {
         // Try API call to send reply
-        const response = await fetch(`http://localhost:5000/api/feedbacks/${replyModal.feedback._id}/reply`, {
+        const response = await fetch(`${BACKEND_URL}/api/feedbacks/${replyModal.feedback._id}/reply`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -313,7 +314,7 @@ const ViewFeed = () => {
       if (replyModal.feedback.userId) {
         try {
           // Try to send notification to the user
-          await fetch('http://localhost:5000/api/user-notification', {
+          await fetch(`${BACKEND_URL}/api/user-notification`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

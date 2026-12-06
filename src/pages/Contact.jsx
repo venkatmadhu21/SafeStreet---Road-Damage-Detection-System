@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import Footer from '../components/Footer';
 import { Mail, Phone, MapPin, Send, User, MessageSquare, AlertCircle, CheckCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { BACKEND_URL } from "../utils/apiConfig";
 
 const Contact = () => {
     const navigate = useNavigate();
@@ -58,7 +59,7 @@ const Contact = () => {
                 userId: userId // Include userId to associate feedback with the user
             };
             
-            const response = await fetch('http://localhost:5000/api/feedback', {
+            const response = await fetch(`${BACKEND_URL}/api/feedback`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'

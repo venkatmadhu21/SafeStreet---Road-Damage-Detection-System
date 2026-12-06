@@ -1,0 +1,12 @@
+node_modules
+BACKEND/node_modules
+BACKEND/uploads/*
+BACKEND/final/*
+BACKEND/.env
+BACKEND/.env.*
+.env
+.env.*
+dist
+src
+public
+.git

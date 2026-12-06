@@ -1,123 +1,128 @@
 """
-Hugging Face Integration Script for SafeStreet Models
+Hugging Face model store for SafeStreet.
 
-This script helps download models from Hugging Face Hub and provides
-utility functions to load them in the application.
+Model weights are resolved in this order:
+  1. a real weights file in BACKEND/models (or MODEL_CACHE_DIR)
+  2. download from the Hugging Face Hub
+
+A file counts as "real" only if it is not a Git LFS pointer (a ~130 byte text file that is
+what you get when a repo is cloned/built without `git lfs pull`) and is larger than MIN_BYTES.
+That was the usual reason models "worked locally but not after deployment".
+
+Environment variables:
+  HF_TOKEN            access token (needed for private model repos)
+  HF_REPO_OWNER       default "venkatmadhu"
+  HF_REPO_YOLO / HF_REPO_VIT / HF_REPO_ROAD   override the full repo id for a model
+  MODEL_CACHE_DIR     where to store downloaded weights (default: BACKEND/models, falls back to /tmp)
 """
 
+import json
 import os
 import sys
-import torch
+import tempfile
+
 import requests
-from pathlib import Path
-from tqdm import tqdm
-import json
 
-# Define model repository names on Hugging Face
-REPO_OWNER = "venkatmadhu"  # Your Hugging Face username
+REPO_OWNER = os.environ.get("HF_REPO_OWNER", "venkatmadhu")
 MODEL_REPOS = {
-    "yolo": f"{REPO_OWNER}/safestreet-yolo",
-    "vit": f"{REPO_OWNER}/safestreet-vit",
-    "road_classifier": f"{REPO_OWNER}/safestreet-road-classifier"
+    "yolo": os.environ.get("HF_REPO_YOLO", f"{REPO_OWNER}/safestreet-yolo"),
+    "vit": os.environ.get("HF_REPO_VIT", f"{REPO_OWNER}/safestreet-vit"),
+    "road_classifier": os.environ.get("HF_REPO_ROAD", f"{REPO_OWNER}/safestreet-road-classifier"),
+}
+MODEL_FILENAMES = {
+    "yolo": "best.pt",
+    "vit": "best_vit_multi_label.pth",
+    "road_classifier": "road.pth",
 }
 
-# Define local paths for downloaded models
-MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
-MODEL_PATHS = {
-    "yolo": os.path.join(MODELS_DIR, "best.pt"),
-    "vit": os.path.join(MODELS_DIR, "best_vit_multi_label.pth"),
-    "road_classifier": os.path.join(MODELS_DIR, "road.pth")
-}
-
-# Hugging Face API token (set as environment variable)
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+MODELS_DIR = os.path.join(BACKEND_DIR, "models")
+MIN_BYTES = 1_000_000  # real weights are many MB; pointers/HTML error pages are tiny
 HF_TOKEN = os.environ.get("HF_TOKEN", "")
 
-def download_file(url, local_path, token=None):
-    """Download a file from a URL with progress bar."""
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    
-    response = requests.get(url, headers=headers, stream=True)
-    response.raise_for_status()
-    
-    total_size = int(response.headers.get("content-length", 0))
-    block_size = 1024  # 1 KB
-    
-    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-    
-    with open(local_path, "wb") as file, tqdm(
-        desc=os.path.basename(local_path),
-        total=total_size,
-        unit="B",
-        unit_scale=True,
-        unit_divisor=1024,
-    ) as progress_bar:
-        for data in response.iter_content(block_size):
-            file.write(data)
-            progress_bar.update(len(data))
-    
-    return local_path
 
-def download_model_from_hf(model_type, force_download=False):
-    """Download a model from Hugging Face Hub."""
-    if model_type not in MODEL_REPOS:
-        raise ValueError(f"Unknown model type: {model_type}")
-    
-    local_path = MODEL_PATHS[model_type]
-    
-    # Skip download if file exists and force_download is False
-    if os.path.exists(local_path) and not force_download:
-        print(f"Model {model_type} already exists at {local_path}")
-        return local_path
-    
-    repo_id = MODEL_REPOS[model_type]
-    filename = os.path.basename(local_path)
-    
-    # Hugging Face API URL for file download
-    api_url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
-    
-    print(f"Downloading {model_type} model from {repo_id}...")
+def _is_real_weights(path):
+    """True if path exists, is big enough and is not a Git LFS pointer."""
     try:
-        download_file(api_url, local_path, token=HF_TOKEN)
-        print(f"Successfully downloaded {model_type} model to {local_path}")
-        return local_path
-    except Exception as e:
-        print(f"Error downloading {model_type} model: {e}")
-        return None
+        if not os.path.isfile(path) or os.path.getsize(path) < MIN_BYTES:
+            return False
+        with open(path, "rb") as f:
+            return not f.read(64).startswith(b"version https://git-lfs")
+    except OSError:
+        return False
 
-def download_all_models(force_download=False):
-    """Download all models from Hugging Face Hub."""
-    results = {}
-    for model_type in MODEL_REPOS:
-        results[model_type] = download_model_from_hf(model_type, force_download)
-    return results
+
+def _writable_dir():
+    """Directory where downloaded weights are stored."""
+    candidates = [os.environ.get("MODEL_CACHE_DIR"), MODELS_DIR,
+                  os.path.join(tempfile.gettempdir(), "safestreet-models")]
+    for d in candidates:
+        if not d:
+            continue
+        try:
+            os.makedirs(d, exist_ok=True)
+            probe = os.path.join(d, ".write_test")
+            with open(probe, "w") as f:
+                f.write("ok")
+            os.remove(probe)
+            return d
+        except OSError:
+            continue
+    raise RuntimeError("No writable directory available for model weights")
+
+
+def _download(url, dest, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    tmp = dest + ".part"
+    with requests.get(url, headers=headers, stream=True, timeout=60, allow_redirects=True) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+    if os.path.getsize(tmp) < MIN_BYTES:
+        os.remove(tmp)
+        raise RuntimeError(f"Downloaded file from {url} is too small to be a model")
+    os.replace(tmp, dest)  # atomic: a crashed download never leaves a half-written weights file
+
 
 def get_model_path(model_type):
-    """Get the local path for a model, downloading it if necessary."""
-    if model_type not in MODEL_PATHS:
+    """Return a path to usable weights for model_type, downloading from the Hub if needed.
+
+    Raises FileNotFoundError with an actionable message if the weights cannot be found or downloaded.
+    """
+    if model_type not in MODEL_FILENAMES:
         raise ValueError(f"Unknown model type: {model_type}")
-    
-    local_path = MODEL_PATHS[model_type]
-    
-    if not os.path.exists(local_path):
-        print(f"Model {model_type} not found locally. Downloading from Hugging Face...")
-        download_model_from_hf(model_type)
-    
-    return local_path
+    filename = MODEL_FILENAMES[model_type]
+
+    for d in (os.environ.get("MODEL_CACHE_DIR"), MODELS_DIR,
+              os.path.join(tempfile.gettempdir(), "safestreet-models")):
+        if d and _is_real_weights(os.path.join(d, filename)):
+            return os.path.join(d, filename)
+
+    repo = MODEL_REPOS[model_type]
+    url = f"https://huggingface.co/{repo}/resolve/main/{filename}"
+    dest = os.path.join(_writable_dir(), filename)
+    print(f"[models] {filename} missing or an LFS pointer - downloading {url}", file=sys.stderr)
+    try:
+        _download(url, dest, HF_TOKEN)
+    except Exception as e:
+        raise FileNotFoundError(
+            f"Could not load '{filename}': no valid local file and download from {repo} failed ({e}). "
+            f"Set HF_TOKEN if the repo is private, or run `git lfs pull` before deploying."
+        ) from e
+    return dest
+
+
+def download_all_models():
+    results = {}
+    for model_type in MODEL_FILENAMES:
+        try:
+            results[model_type] = get_model_path(model_type)
+        except Exception as e:
+            results[model_type] = f"ERROR: {e}"
+    return results
+
 
 if __name__ == "__main__":
-    # Parse command line arguments
-    import argparse
-    parser = argparse.ArgumentParser(description="Download models from Hugging Face Hub")
-    parser.add_argument("--model", choices=list(MODEL_REPOS.keys()) + ["all"], default="all",
-                        help="Model to download (default: all)")
-    parser.add_argument("--force", action="store_true", help="Force download even if model exists")
-    args = parser.parse_args()
-    
-    if args.model == "all":
-        results = download_all_models(args.force)
-        print(json.dumps(results, indent=2))
-    else:
-        path = download_model_from_hf(args.model, args.force)
-        print(f"Model path: {path}")
+    print(json.dumps(download_all_models(), indent=2))

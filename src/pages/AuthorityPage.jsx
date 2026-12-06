@@ -27,6 +27,9 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Sidebar from "../components/Sidebar";
+import { BACKEND_URL } from "../utils/apiConfig";
+import { getToken } from "../utils/auth";
+import { clearSession, isAdminSession } from "../utils/auth";
 
 const AuthorityPage = () => {
   const [activeTab, setActiveTab] = useState("Image Uploads");
@@ -65,7 +68,7 @@ const AuthorityPage = () => {
       setUserId(storedUserId);
       
       // Check if user is admin and redirect if not
-      const isAdmin = storedUserId.startsWith('admin_');
+      const isAdmin = isAdminSession();
       if (!isAdmin) {
         console.log("Non-admin user detected in AuthorityPage component, redirecting to user dashboard");
         navigate('/user');
@@ -93,14 +96,14 @@ const AuthorityPage = () => {
     
     // Import socket.io-client dynamically
     import('socket.io-client').then(({ io }) => {
-      const socket = io('http://localhost:5000', {
+      const socket = io(`${BACKEND_URL}`, {
         transports: ['websocket', 'polling']
       });
       
       socket.on('connect', () => {
         console.log('Socket.IO connected in AuthorityPage');
         // Authenticate with the server using userId
-        socket.emit('authenticate', userId);
+        socket.emit('authenticate', getToken());
       });
       
       socket.on('connect_error', (error) => {
@@ -122,8 +125,8 @@ const AuthorityPage = () => {
     const fetchData = async () => {
       try {
         // Only fetch data for the current user if not an admin
-        const isAdmin = userId && userId.startsWith('admin_');
-        const baseUrl = "http://localhost:5000";
+        const isAdmin = isAdminSession();
+        const baseUrl = `${BACKEND_URL}`;
         const roadDataUrl = isAdmin 
           ? `${baseUrl}/api/road-data` // Admin sees all data
           : `${baseUrl}/api/road-data?userId=${userId}`; // Regular users see only their data
@@ -218,7 +221,7 @@ const AuthorityPage = () => {
     // Open image in a modal
     setImageModal({
       open: true,
-      image: `http://localhost:5000/${item.imagePath}`,
+      image: `${BACKEND_URL}/${item.imagePath}`,
       item: item
     });
   };
@@ -261,7 +264,7 @@ const AuthorityPage = () => {
       console.log("Deleting item with ID:", deleteModal.itemId);
       
       // Make API call to delete the item
-      const response = await fetch(`http://localhost:5000/api/road-data/${deleteModal.itemId}`, {
+      const response = await fetch(`${BACKEND_URL}/api/road-data/${deleteModal.itemId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json'
@@ -802,7 +805,7 @@ const AuthorityPage = () => {
                           </td>
                           <td className="px-6 py-4">
                             <img
-                              src={`http://localhost:5000/${item.imagePath}`}
+                              src={`${BACKEND_URL}/${item.imagePath}`}
                               alt="Road"
                               className="w-24 h-16 object-cover rounded-md shadow border cursor-pointer hover:opacity-90 transition"
                               onClick={() => handleViewClick(item)}
@@ -869,7 +872,7 @@ const AuthorityPage = () => {
                   <div key={item._id} className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden hover:shadow-md transition">
                     <div className="relative">
                       <img
-                        src={`http://localhost:5000/${item.imagePath}`}
+                        src={`${BACKEND_URL}/${item.imagePath}`}
                         alt="Road"
                         className="w-full h-40 object-cover"
                       />

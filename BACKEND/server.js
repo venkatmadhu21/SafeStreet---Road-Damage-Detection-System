@@ -8,16 +8,53 @@ import multer from "multer";                  // Imports multer for handling fil
 import { spawn } from "child_process";        // Imports spawn from child_process to run Python scripts
 import fs from "fs";                          // Imports file system module for file operations
 import path from "path";                      // Imports path module for handling file paths
+import { fileURLToPath } from "url";          // Needed to derive __dirname in ES modules
 import { Server } from "socket.io";           // Imports Socket.IO server for real-time communication
 import http from "http";                      // Imports HTTP module to create the server
-import nodemailer from "nodemailer";          // Imports nodemailer for sending emails
+import nodemailer from "nodemailer";
+import jwt from "jsonwebtoken";               // JSON Web Tokens for stateless authentication
+import crypto from "crypto";          // Imports nodemailer for sending emails
 // Load environment variables from .env file
 dotenv.config();
 
 // Configuration Setup - Server and database settings
 const PORT = process.env.PORT || 5000;        // Sets server port from environment or defaults to 5000
 const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/Inspectify"; // Sets MongoDB connection string
-const __dirname = path.resolve();             // Gets the current directory path (ES modules don't have __dirname)
+const __dirname = path.dirname(fileURLToPath(import.meta.url)); // Directory of this file (independent of the cwd)
+const PYTHON_BIN = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3'); // Python interpreter
+
+
+// ---- JWT authentication ----
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  console.error('FATAL: JWT_SECRET must be set in production');
+  process.exit(1);
+}
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex');
+if (!process.env.JWT_SECRET) console.warn('WARNING: JWT_SECRET not set - using a random secret (tokens are invalidated on restart)');
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin123@gmail.com';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin1234567890';
+
+// uid keeps the legacy convention (admin ids start with "admin_") but is only trusted inside a signed token
+const signToken = ({ uid, role, name }) => jwt.sign({ uid, role, name }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+const verifyToken = (token) => {
+  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
+};
+const tokenFromReq = (req) => {
+  const h = req.headers.authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7) : null;
+};
+const requireAuth = (req, res, next) => {
+  const claims = verifyToken(tokenFromReq(req));
+  if (!claims) return res.status(401).json({ error: 'Authentication required', authenticated: false });
+  req.auth = claims;
+  next();
+};
+const requireAdmin = (req, res, next) =>
+  requireAuth(req, res, () => {
+    if (req.auth.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
+    next();
+  });
 
 // Define storage directories based on environment
 const isProduction = process.env.NODE_ENV === 'production'; // Checks if running in production
@@ -46,27 +83,17 @@ const io = new Server(server, {               // Creates Socket.IO server with c
 // Middleware Configuration - Set up Express middleware for request handling
 
 // Configure CORS for Express
-app.use(cors({                                // Adds CORS middleware to Express
-  origin: '*',                                // Allows requests from any origin
-  methods: ['GET', 'POST', 'DELETE', 'OPTIONS'], // Allowed HTTP methods
-  credentials: true,                          // Allows cookies to be sent
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'] // Allowed headers
+// ALLOWED_ORIGINS: comma-separated list (e.g. https://app.example.com). Unset = allow all (dev only).
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean);
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin || ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    return cb(null, false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  credentials: true,
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
 }));
-
-// Add CORS headers to all responses
-app.use((req, res, next) => {                 // Custom middleware for additional CORS headers
-  res.header('Access-Control-Allow-Origin', '*'); // Allows any origin
-  res.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS'); // Allowed methods
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With'); // Allowed headers
-  res.header('Access-Control-Allow-Credentials', 'true'); // Allows credentials
-  
-  // Handle preflight requests
-  if (req.method === 'OPTIONS') {             // Special handling for OPTIONS requests (preflight)
-    return res.status(200).end();             // Responds with 200 OK and ends the request
-  }
-  
-  next();                                     // Proceeds to the next middleware
-});
 
 // Request body parsing and static file serving
 app.use(express.json({ limit: '50mb' }));     // Parses JSON bodies with 50MB limit for large images
@@ -263,12 +290,16 @@ io.on("connection", (socket) => {             // Handles new socket connections
   }, 30000);
   
   // Handle user authentication
-  socket.on("authenticate", (userId) => {     // Listens for authentication events
+  socket.on("authenticate", (credential) => { // credential = JWT
     // Clear the auth timeout since we received an authentication attempt
     clearTimeout(authTimeout);
     
     // Validate the user
-    const validation = validateUserType(userId);
+    const claims = verifyToken(typeof credential === 'string' ? credential : credential?.token);
+    const userId = claims?.uid;
+    const validation = claims
+      ? { valid: true, isAdmin: claims.role === 'admin', userType: claims.role === 'admin' ? 'admin' : 'user' }
+      : { valid: false, message: "Invalid or expired token" };
     
     if (validation.valid) {                   // If user is valid
       console.log(`User ${userId} (${validation.userType}) authenticated with socket ${socket.id}`);
@@ -363,7 +394,7 @@ const getFormattedTimestamp = () => {         // Creates formatted timestamp for
 // API Endpoints - Main application routes
 
 // --- /predict --- Initial road image prediction endpoint
-app.post("/predict", upload.single("image"), async (req, res) => { // Handles image prediction requests
+app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { // Handles image prediction requests
   try {
     const { latitude, longitude, address, userId } = req.body; // Gets data from request body
     if (!req.file) return res.status(400).json({ error: "No image file received!" }); // Validates file
@@ -380,8 +411,8 @@ app.post("/predict", upload.single("image"), async (req, res) => { // Handles im
     }
 
     // For Vercel, we need to use the full path to the Python executable and script
-    const pythonExecutable = isProduction ? 'python3' : 'python'; // Different executable based on environment
-    const pythonScriptPath = path.join(__dirname, 'models', isProduction ? 'predict_vercel.py' : 'predict.py');
+    const pythonExecutable = PYTHON_BIN;
+    const pythonScriptPath = path.join(__dirname, 'models', 'predict.py');
     
     console.log(`Running Python prediction: ${pythonExecutable} ${pythonScriptPath} ${tempImagePath}`);
     const pythonProcess = spawn(pythonExecutable, [pythonScriptPath, tempImagePath]); // Spawns Python process
@@ -506,7 +537,7 @@ app.post("/predict", upload.single("image"), async (req, res) => { // Handles im
 });
 
 // --- /analyze-damage ---
-app.post("/analyze-damage", upload.single("image"), async (req, res) => {
+app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No image file uploaded!" });
 
@@ -533,14 +564,14 @@ app.post("/analyze-damage", upload.single("image"), async (req, res) => {
         sharp(req.file.buffer)
           .resize(800, 800, { fit: 'inside' }) // Resize large images for faster processing
           .jpeg({ quality: 80, progressive: true })  // Reduced quality for faster processing
-          .toFile(path.join(__dirname, finalImagePath))
+          .toFile(path.join(STORAGE_DIR, finalImagePath))
           .then(() => {
             // Continue with Python process after image is saved
             runPythonProcess();
           })
           .catch(err => {
             // Fall back to standard file writing if sharp fails
-            fs.promises.writeFile(path.join(__dirname, finalImagePath), req.file.buffer)
+            fs.promises.writeFile(path.join(STORAGE_DIR, finalImagePath), req.file.buffer)
               .then(runPythonProcess)
               .catch(err => {
                 if (!responseSent) {
@@ -551,7 +582,7 @@ app.post("/analyze-damage", upload.single("image"), async (req, res) => {
           });
       } catch (e) {
         // Fall back to standard file writing if sharp is not available
-        fs.promises.writeFile(path.join(__dirname, finalImagePath), req.file.buffer)
+        fs.promises.writeFile(path.join(STORAGE_DIR, finalImagePath), req.file.buffer)
           .then(runPythonProcess)
           .catch(err => {
             if (!responseSent) {
@@ -565,8 +596,8 @@ app.post("/analyze-damage", upload.single("image"), async (req, res) => {
     // Function to run the Python process
     function runPythonProcess() {
       // Use the original detection script with optimizations
-      const pythonProcess = spawn("python", [
-        "models/detect.py", 
+      const pythonProcess = spawn(PYTHON_BIN, [
+        path.join(__dirname, "models", "detect.py"),
         finalImagePath,
         req.body.latitude || "",
         req.body.longitude || ""
@@ -678,7 +709,7 @@ app.post("/analyze-damage", upload.single("image"), async (req, res) => {
 });
 
 // --- /save-canvas ---
-app.post("/save-canvas", async (req, res) => {
+app.post("/save-canvas", requireAuth, async (req, res) => {
   console.log("Received /save-canvas request");
   // Wrap the entire handler in a try-catch to ensure we always return a response
   try {
@@ -722,7 +753,7 @@ app.post("/save-canvas", async (req, res) => {
         boundingBoxImagePath = path.join("final", filename);
         
         // Ensure the directory exists
-        const dirPath = path.join(__dirname, "final");
+        const dirPath = path.join(STORAGE_DIR, "final");
         if (!fs.existsSync(dirPath)) {
           fs.mkdirSync(dirPath, { recursive: true });
         }
@@ -732,12 +763,12 @@ app.post("/save-canvas", async (req, res) => {
           const sharp = require('sharp');
           await sharp(buffer)
             .jpeg({ quality: 80, progressive: true })
-            .toFile(path.join(__dirname, boundingBoxImagePath));
+            .toFile(path.join(STORAGE_DIR, boundingBoxImagePath));
           console.log(`Optimized bounding box image saved to ${boundingBoxImagePath}`);
         } catch (sharpError) {
           // If sharp fails or is not available, fall back to direct file writing
           console.warn("Sharp optimization failed, using direct file write:", sharpError.message);
-          fs.writeFileSync(path.join(__dirname, boundingBoxImagePath), buffer);
+          fs.writeFileSync(path.join(STORAGE_DIR, boundingBoxImagePath), buffer);
           console.log(`Bounding box image saved to ${boundingBoxImagePath} (unoptimized)`);
         }
       } catch (error) {
@@ -845,7 +876,7 @@ app.post("/api/feedback", async (req, res) => {
 });
 
 // --- /api/feedbacks ---
-app.get("/api/feedbacks", async (req, res) => {
+app.get("/api/feedbacks", requireAdmin, async (req, res) => {
   try {
     const feedbacks = await Feedback.find().sort({ dateSubmitted: -1 });
     res.status(200).json(feedbacks);
@@ -906,7 +937,7 @@ const transporter = nodemailer.createTransport({
   secure: true,
   auth: {
     user: 'venkatmadhu232@gmail.com',
-    pass: process.env.EMAIL_PASSWORD // Using password from .env file (VENKAT1551971)
+    pass: process.env.EMAIL_PASSWORD // Loaded from environment (.env, never committed)
   },
   // Debug options to help troubleshoot email issues
   debug: true,
@@ -916,7 +947,7 @@ const transporter = nodemailer.createTransport({
   logger: true
 });
 
-app.post("/api/feedbacks/:id/reply", async (req, res) => {
+app.post("/api/feedbacks/:id/reply", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { replyText, recipientEmail, recipientName, senderEmail, userId } = req.body;
@@ -985,7 +1016,7 @@ app.post("/api/feedbacks/:id/reply", async (req, res) => {
 });
 
 // --- /api/user-notification ---
-app.post("/api/user-notification", async (req, res) => {
+app.post("/api/user-notification", requireAdmin, async (req, res) => {
   try {
     const { userId, title, message, type, details } = req.body;
     
@@ -1373,26 +1404,20 @@ app.post("/api/login", async (req, res) => {
     
     console.log(`Login attempt for email: ${email}`);
     
-    // IMPORTANT: Special case for admin login (hardcoded for immediate access)
-    if (email === "admin123@gmail.com" && password === "admin1234567890") {
-      console.log("Using hardcoded admin credentials - BYPASSING DATABASE CHECK");
-      
-      // Create a special admin ID with prefix
-      const adminId = "admin_" + Date.now();
-      
-      // Log success
-      console.log(`Admin login successful with ID: ${adminId}`);
-      
-      // Return success response
+    // Configured admin account (ADMIN_EMAIL / ADMIN_PASSWORD env vars)
+    if (email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
+      const adminId = "admin_root";
+      const token = signToken({ uid: adminId, role: 'admin', name: 'Administrator' });
       return res.status(200).json({
         message: "Admin login successful!",
+        token,
         userId: adminId,
         name: "Administrator",
         userType: 'admin',
         isAdmin: true
       });
     }
-    
+
     // Regular database login
     console.log(`Looking up user in database: ${email}`);
     const user = await loginCollection.findOne({ email });
@@ -1434,9 +1459,11 @@ app.post("/api/login", async (req, res) => {
       ? "admin_" + user._id.toString() 
       : user._id.toString();
 
-    // Return user ID and name for client-side storage
-    res.status(200).json({ 
-      message: "Login successful!", 
+    const token = signToken({ uid: userId, role: userType, name: user.name || email.split('@')[0] });
+
+    res.status(200).json({
+      message: "Login successful!",
+      token,
       userId: userId,
       name: user.name || email.split('@')[0],
       userType: userType,
@@ -1448,102 +1475,48 @@ app.post("/api/login", async (req, res) => {
   }
 });
 
-// --- /api/verify-auth ---
+// --- /api/verify-auth --- (validates the JWT and re-checks the user's role against the database)
 app.post("/api/verify-auth", async (req, res) => {
   try {
-    const { userId } = req.body;
-    
-    console.log(`Verifying authentication for userId: ${userId}`);
-    
-    if (!userId) {
-      console.log("No userId provided in auth verification request");
-      return res.status(401).json({ 
-        authenticated: false, 
-        message: "No user ID provided" 
-      });
+    const claims = verifyToken(tokenFromReq(req) || req.body?.token);
+    if (!claims) {
+      return res.status(401).json({ authenticated: false, message: "Invalid or expired token" });
     }
-    
-    // IMPORTANT: Special case for admin users with the special prefix
-    // This ensures admin can always be verified even if database has issues
-    const isAdminByPrefix = userId.startsWith('admin_');
-    
-    if (isAdminByPrefix) {
-      console.log(`User ${userId} authenticated as admin by prefix - BYPASSING DATABASE CHECK`);
-      // This is an admin user with the special prefix - always authenticate
+
+    // Configured admin has no database record
+    if (claims.uid === 'admin_root') {
       return res.status(200).json({
-        authenticated: true,
-        userType: 'admin',
-        isAdmin: true,
-        name: "Administrator",
-        message: "Admin authentication verified"
+        authenticated: true, userId: claims.uid, userType: 'admin', isAdmin: true,
+        name: "Administrator", message: "Admin authentication verified"
       });
     }
-    
-    // For regular users, check if they exist in the database
-    try {
-      // Check if userId is a valid MongoDB ObjectId
-      if (userId.match(/^[0-9a-f]{24}$/i)) {
-        console.log(`Looking up user with ID: ${userId}`);
-        const user = await loginCollection.findOne({ _id: new mongoose.Types.ObjectId(userId) });
-        
-        if (user) {
-          // Check if this user is an admin in the database
-          const isAdmin = user.isAdmin === true;
-          const userType = isAdmin ? 'admin' : 'user';
-          
-          console.log(`User ${userId} found in database. Admin: ${isAdmin}, Type: ${userType}`);
-          
-          return res.status(200).json({
-            authenticated: true,
-            userType: userType,
-            isAdmin: isAdmin,
-            message: `${userType.charAt(0).toUpperCase() + userType.slice(1)} authentication verified`,
-            name: user.name || (user.email ? user.email.split('@')[0] : 'User')
-          });
-        } else {
-          console.log(`User with ID ${userId} not found in database`);
-        }
-      } else {
-        console.log(`Invalid MongoDB ObjectId format: ${userId}`);
-      }
-      
-      // If we get here, the user wasn't found or userId wasn't a valid ObjectId
-      return res.status(401).json({
-        authenticated: false,
-        message: "Invalid user ID"
-      });
-    } catch (dbError) {
-      console.error("Database error during auth verification:", dbError);
-      
-      // Special case: If there's a database error but the userId looks like it might be an admin,
-      // still authenticate the user to prevent lockouts
-      if (userId.includes('admin')) {
-        console.log("Database error, but userId contains 'admin'. Authenticating as admin.");
-        return res.status(200).json({
-          authenticated: true,
-          userType: 'admin',
-          isAdmin: true,
-          name: "Administrator",
-          message: "Admin authentication verified (fallback)"
-        });
-      }
-      
-      return res.status(500).json({
-        authenticated: false,
-        message: "Error verifying user authentication"
-      });
+
+    const rawId = String(claims.uid).replace(/^admin_/, '');
+    if (!/^[0-9a-f]{24}$/i.test(rawId)) {
+      return res.status(401).json({ authenticated: false, message: "Invalid user ID" });
     }
+    const user = await loginCollection.findOne({ _id: new mongoose.Types.ObjectId(rawId) });
+    if (!user) {
+      return res.status(401).json({ authenticated: false, message: "User no longer exists" });
+    }
+    const isAdmin = user.isAdmin === true;
+    const userType = isAdmin ? 'admin' : 'user';
+    res.status(200).json({
+      authenticated: true,
+      userId: isAdmin ? "admin_" + user._id.toString() : user._id.toString(),
+      userType,
+      isAdmin,
+      name: user.name || (user.email ? user.email.split('@')[0] : 'User'),
+      message: `${userType.charAt(0).toUpperCase() + userType.slice(1)} authentication verified`
+    });
   } catch (error) {
     console.error("Auth verification error:", error);
-    res.status(500).json({ 
-      authenticated: false,
-      message: "Server error during authentication verification" 
-    });
+    res.status(500).json({ authenticated: false, message: "Server error during authentication verification" });
   }
 });
 
 // --- /api/road-entries ---
-app.get("/api/road-entries", async (req, res) => {
+app.get("/api/road-entries", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -1559,7 +1532,7 @@ app.get("/api/road-entries", async (req, res) => {
 });
 
 // --- /api/road-entries/:id --- (DELETE)
-app.delete("/api/road-entries/:id", async (req, res) => {
+app.delete("/api/road-entries/:id", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
     
@@ -1577,7 +1550,7 @@ app.delete("/api/road-entries/:id", async (req, res) => {
     
     // If the entry had an image, delete it from the filesystem
     if (result.imagePath) {
-      const imagePath = path.join(__dirname, result.imagePath);
+      const imagePath = path.join(STORAGE_DIR, result.imagePath);
       try {
         if (fs.existsSync(imagePath)) {
           fs.unlinkSync(imagePath);
@@ -1598,7 +1571,7 @@ app.delete("/api/road-entries/:id", async (req, res) => {
 });
 
 // --- /api/user/:id ---
-app.get("/api/user/:id", async (req, res) => {
+app.get("/api/user/:id", requireAuth, async (req, res) => {
   try {
     const userId = req.params.id;
     
@@ -1635,7 +1608,7 @@ app.get("/api/user/:id", async (req, res) => {
 });
 
 // --- /api/road-data ---
-app.get("/api/road-data", async (req, res) => {
+app.get("/api/road-data", requireAdmin, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -1673,7 +1646,7 @@ app.get("/api/road-data", async (req, res) => {
 });
 
 // --- /api/road-data/:id --- (DELETE)
-app.delete("/api/road-data/:id", async (req, res) => {
+app.delete("/api/road-data/:id", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     
@@ -1691,7 +1664,7 @@ app.delete("/api/road-data/:id", async (req, res) => {
     
     // If the entry had an image, delete it from the filesystem
     if (result.imagePath) {
-      const imagePath = path.join(__dirname, result.imagePath);
+      const imagePath = path.join(STORAGE_DIR, result.imagePath);
       try {
         if (fs.existsSync(imagePath)) {
           fs.unlinkSync(imagePath);
@@ -1712,7 +1685,7 @@ app.delete("/api/road-data/:id", async (req, res) => {
 });
 
 // --- /api/dashboard-stats ---
-app.get("/api/dashboard-stats", async (req, res) => {
+app.get("/api/dashboard-stats", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
@@ -1796,7 +1769,7 @@ app.get("/api/dashboard-stats", async (req, res) => {
 });
 
 // --- /api/report-stats ---
-app.get("/api/report-stats", async (req, res) => {
+app.get("/api/report-stats", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -1828,7 +1801,7 @@ app.get("/api/report-stats", async (req, res) => {
 });
 
 // --- /api/road-stats ---
-app.get("/api/road-stats", async (req, res) => {
+app.get("/api/road-stats", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -1885,7 +1858,7 @@ app.get("/api/road-stats", async (req, res) => {
 });
 
 // --- /api/weekly-reports ---
-app.get("/api/weekly-reports", async (req, res) => {
+app.get("/api/weekly-reports", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -1923,7 +1896,7 @@ app.get("/api/weekly-reports", async (req, res) => {
 });
 
 // --- /api/damage-distribution ---
-app.get("/api/damage-distribution", async (req, res) => {
+app.get("/api/damage-distribution", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -2025,7 +1998,7 @@ app.get("/api/damage-distribution", async (req, res) => {
 });
 
 // --- /api/severity-breakdown ---
-app.get("/api/severity-breakdown", async (req, res) => {
+app.get("/api/severity-breakdown", requireAuth, async (req, res) => {
   try {
     const { userId } = req.query;
     
@@ -2068,7 +2041,7 @@ app.get("/api/severity-breakdown", async (req, res) => {
 });
 
 // --- /api/recent-reports ---
-app.get("/api/recent-reports", async (req, res) => {
+app.get("/api/recent-reports", requireAuth, async (req, res) => {
   try {
     const { userId, limit = 5 } = req.query;
     
@@ -2142,7 +2115,7 @@ function getReportType(notes, damageType) {
 }
 
 // --- /api/review-image-v2 (New endpoint for multiple damage types) ---
-app.post("/api/review-image-v2", async (req, res) => {
+app.post("/api/review-image-v2", requireAdmin, async (req, res) => {
   try {
     const { imageId, reviewStatus, reviewNotes, severity, damageType, recommendedAction, reviewerId } = req.body;
     

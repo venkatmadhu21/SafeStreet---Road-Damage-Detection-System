@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import Footer from "../components/Footer";
 import { Eye, EyeOff, Mail, Lock, LogIn, AlertCircle } from "lucide-react";
+import { saveSession } from "../utils/auth";
+import { BACKEND_URL } from "../utils/apiConfig";
 
 const LoginPage = () => {
   const [email, setEmail] = useState("");
@@ -34,27 +36,10 @@ const LoginPage = () => {
       localStorage.removeItem("rememberedEmail");
     }
     
-    // SIMPLE ADMIN LOGIN - No verification needed
-    if (email === "admin123@gmail.com" && password === "admin1234567890") {
-      console.log("Admin login detected - going directly to admin dashboard");
-      
-      // Store admin info in localStorage
-      localStorage.setItem("user", JSON.stringify({ email }));
-      localStorage.setItem("roadVisionUserId", "admin_" + Date.now());
-      localStorage.setItem("roadVisionUserName", "Administrator");
-      localStorage.setItem("roadVisionUserType", "admin");
-      localStorage.setItem("roadVisionIsAdmin", "true");
-      
-      // Go directly to admin dashboard
-      setLoading(false);
-      navigate("/admin");
-      return;
-    }
-
     // For non-admin users, try server login
     try {
       console.log("Sending login request to server...");
-      const response = await fetch("http://localhost:5000/api/login", {
+      const response = await fetch(`${BACKEND_URL}/api/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
@@ -66,18 +51,10 @@ const LoginPage = () => {
 
       if (response.ok) {
         console.log("Login successful:", data);
-        // Store user information
-        localStorage.setItem("user", JSON.stringify({ email }));
-        localStorage.setItem("roadVisionUserId", data.userId || "user_" + Date.now());
-        localStorage.setItem("roadVisionUserName", data.name || email.split('@')[0]);
-        localStorage.setItem("roadVisionUserType", data.userType || "user");
-        localStorage.setItem("roadVisionIsAdmin", data.isAdmin ? "true" : "false");
-        
+        // Store the JWT (role comes from the signed token) and navigate by role
+        saveSession(data);
         setLoading(false);
-        
-        // Redirect to user dashboard
-        console.log("Redirecting to user dashboard");
-        navigate("/user");
+        navigate(data.isAdmin ? "/admin" : "/user");
       } else {
         console.error("Login failed:", data.error);
         setLoading(false);

@@ -10,3 +10,10 @@ node_modules/
 .env
 drive/
 
+
+.env
+.env.*
+!.env.example
+BACKEND/.env
+__pycache__/
+temp_hf/

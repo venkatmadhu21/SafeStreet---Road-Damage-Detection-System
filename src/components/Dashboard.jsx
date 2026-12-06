@@ -14,6 +14,9 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { BACKEND_URL } from "../utils/apiConfig";
+import { getToken } from "../utils/auth";
+import { clearSession, isAdminSession } from "../utils/auth";
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -53,7 +56,7 @@ const Dashboard = () => {
       }
       
       // For non-admin users, verify with the server
-      const response = await fetch('http://localhost:5000/api/verify-auth', {
+      const response = await fetch(`${BACKEND_URL}/api/verify-auth`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId })
@@ -359,7 +362,7 @@ const Dashboard = () => {
     setError("");
 
     try {
-      const response = await axios.post("http://localhost:5000/predict", formData, {
+      const response = await axios.post(`${BACKEND_URL}/predict`, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
 
@@ -379,8 +382,8 @@ const Dashboard = () => {
       setLoading(true);
       // Only fetch images for the current user if userId is available
       const url = userId 
-        ? `http://localhost:5000/api/road-entries?userId=${userId}`
-        : "http://localhost:5000/api/road-entries";
+        ? `${BACKEND_URL}/api/road-entries?userId=${userId}`
+        : `${BACKEND_URL}/api/road-entries`;
         
       const response = await axios.get(url);
       setSavedImages(response.data);
@@ -593,7 +596,7 @@ const Dashboard = () => {
       setStatsLoading(true);
       
       // Try to fetch from API first
-      const response = await fetch(`http://localhost:5000/api/road-stats?userId=${userId}`);
+      const response = await fetch(`${BACKEND_URL}/api/road-stats?userId=${userId}`);
       
       let newStats;
       
@@ -702,7 +705,7 @@ const Dashboard = () => {
     import('socket.io-client').then(({ io }) => {
       console.log("Connecting to socket.io server with userId:", userId);
       
-      const socket = io('http://localhost:5000', {
+      const socket = io(`${BACKEND_URL}`, {
         transports: ['websocket', 'polling'],
         reconnectionAttempts: 5,
         reconnectionDelay: 1000,
@@ -712,13 +715,13 @@ const Dashboard = () => {
       socket.on('connect', () => {
         console.log('Socket.IO connected in Dashboard');
         // Authenticate with the server using userId
-        socket.emit('authenticate', userId);
+        socket.emit('authenticate', getToken());
       });
       
       socket.on('reconnect', (attemptNumber) => {
         console.log(`Socket reconnected after ${attemptNumber} attempts`);
         // Re-authenticate after reconnection
-        socket.emit('authenticate', userId);
+        socket.emit('authenticate', getToken());
       });
       
       socket.on('connect_error', (error) => {
@@ -1040,7 +1043,7 @@ const Dashboard = () => {
           {latestNotification.imagePath && (
             <div className="mt-4">
               <img 
-                src={`http://localhost:5000/${latestNotification.imagePath}`} 
+                src={`${BACKEND_URL}/${latestNotification.imagePath}`} 
                 alt="Reviewed road" 
                 className="w-full h-40 object-cover rounded-lg shadow-sm"
               />
@@ -1227,6 +1230,7 @@ const Dashboard = () => {
                   setShowNotificationHistory(true);
                 } else if (item.name === "Logout") {
                   // Clear user-specific data
+                  clearSession();
                   localStorage.removeItem("roadVisionUserId");
                   localStorage.removeItem("roadVisionUserName");
                   localStorage.removeItem("user");
@@ -1961,7 +1965,7 @@ const Dashboard = () => {
               savedImages.map((item, index) => (
                 <div key={index} className="border rounded-lg overflow-hidden shadow-md bg-white hover:shadow-lg transition-shadow duration-300">
                   <img 
-                    src={`http://localhost:5000/${item.imagePath}`} 
+                    src={`${BACKEND_URL}/${item.imagePath}`} 
                     alt={`Upload ${index}`} 
                     className="w-full h-48 object-cover"
                   />
@@ -2029,7 +2033,7 @@ const Dashboard = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {savedImages.map((item, index) => (
                 <div key={index} className="border rounded-lg p-4 shadow-sm bg-gray-50">
-                  <img src={`http://localhost:5000/uploads/${item.image}`} alt={`Saved ${index}`} className="w-full h-48 object-cover rounded-lg mb-3" />
+                  <img src={`${BACKEND_URL}/uploads/${item.image}`} alt={`Saved ${index}`} className="w-full h-48 object-cover rounded-lg mb-3" />
                   <p><strong>Prediction:</strong> {item.prediction}</p>
                   <p><strong>Location:</strong> {item.address}</p>
                   <p><strong>Time:</strong> {new Date(item.timestamp).toLocaleString()}</p>

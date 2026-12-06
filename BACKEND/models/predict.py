@@ -10,7 +10,8 @@ from PIL import Image
 import sys
 import os
 
-# Define the new model architecture matching raaduu.pth
+# Define the model architecture matching the saved road.pth file
+# The error confirmed this is the architecture in the file (conv_layers, fc_layers)
 class RoadClassifierCNN(nn.Module):
     def __init__(self, in_features):
         super(RoadClassifierCNN, self).__init__()
@@ -55,7 +56,10 @@ def get_in_features():
         return conv_out.view(1, -1).size(1)
 
 # Construct the path to the saved model file
-model_path = os.path.join(os.path.dirname(__file__), "road.pth")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from huggingface_integration import get_model_path  # local weights or Hugging Face download
+
+model_path = get_model_path("road_classifier")
 
 # Initialize and load the model
 try:
@@ -95,18 +99,20 @@ def predict_image(image_path):
             # Apply softmax to get probabilities for both classes
             probs = torch.nn.functional.softmax(output, dim=1)
             
-            # Get the predicted class index and its confidence
-            # Index 0: Not Road
-            # Index 1: Road
-            confidence, predicted = torch.max(probs, 1)
+            # Get probability of Road (index 1)
+            road_prob = probs[0][1].item()
+            not_road_prob = probs[0][0].item()
             
-            confidence_score = confidence.item()
-            predicted_idx = predicted.item()
+            # Print debug info to stderr so it shows in server logs but doesn't affect output parsing
+            print(f"DEBUG: Road prob: {road_prob:.4f}, Not Road prob: {not_road_prob:.4f}", file=sys.stderr)
             
-            # Map index to label
-            # Assuming standard alphabetical sorting: 0=Not Road, 1=Road
-            # If your training data had different labels, this might need adjustment
-            prediction = "Road" if predicted_idx == 1 else "Not a Road"
+            # Check threshold (0.7)
+            if road_prob > 0.6:
+                prediction = "Road"
+                confidence_score = road_prob
+            else:
+                prediction = "Not a Road"
+                confidence_score = not_road_prob
             
             # Print formatted output for the server to parse
             print(f"{prediction} (confidence: {confidence_score:.4f})")

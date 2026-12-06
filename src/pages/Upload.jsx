@@ -21,6 +21,8 @@ import {
   FileText                                                          // Document/report icon
 } from 'lucide-react';                                              // Icon library
 import Sidebar from "../components/Sidebar";                        // Sidebar navigation component
+import { BACKEND_URL } from "../utils/apiConfig";
+import { getToken } from "../utils/auth";
 
 /**
  * Upload Component - Handles image upload and AI analysis of road damage
@@ -53,7 +55,7 @@ const Upload = () => {
   // Set preview URL when imagePath changes
   useEffect(() => {
     if (imagePath) {
-      setPreviewUrl(`http://localhost:5000/${imagePath}`);          // Construct full URL to image
+      setPreviewUrl(`${BACKEND_URL}/${imagePath}`);          // Construct full URL to image
     }
   }, [imagePath]);                                                  // Dependency array with imagePath
 
@@ -92,14 +94,14 @@ const Upload = () => {
     
     // Import socket.io-client dynamically to avoid issues
     import('socket.io-client').then(({ io }) => {
-      const socket = io('http://localhost:5000', {
+      const socket = io(`${BACKEND_URL}`, {
         transports: ['websocket', 'polling'] // Try WebSocket first, then fall back to polling
       });
       
       socket.on('connect', () => {
         console.log('Socket.IO connected in Upload');
         // Authenticate with the server using userId
-        socket.emit('authenticate', userId);
+        socket.emit('authenticate', getToken());
       });
       
       socket.on('connect_error', (error) => {
@@ -186,7 +188,7 @@ const Upload = () => {
       const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout for fetch
       
       // Fetch the image from the server with optimized settings
-      const response = await fetch(`http://localhost:5000/${imagePath}`, {
+      const response = await fetch(`${BACKEND_URL}/${imagePath}`, {
         signal: controller.signal,                                  // Connect abort controller
         cache: 'no-store',                                          // Prevent caching for fresh data
         priority: 'high'                                            // Set high priority for fetch
@@ -220,7 +222,7 @@ const Upload = () => {
       const analyzeTimeoutId = setTimeout(() => analyzeController.abort(), 60000); // 60 second timeout
       
       // Send the image to the analysis endpoint
-      const analyzeResponse = await fetch('http://localhost:5000/analyze-damage', {
+      const analyzeResponse = await fetch(`${BACKEND_URL}/analyze-damage`, {
         method: 'POST',                                             // POST method for data submission
         body: formData,                                             // Form data with image and location
         signal: analyzeController.signal,                           // Connect abort controller
@@ -385,7 +387,7 @@ const Upload = () => {
       }
       
       // STEP 6: Send data to server for storage
-      const saveResponse = await fetch('http://localhost:5000/save-canvas', {
+      const saveResponse = await fetch(`${BACKEND_URL}/save-canvas`, {
         method: 'POST',                                             // POST method for data submission
         headers: { 'Content-Type': 'application/json' },            // JSON content type
         body: JSON.stringify(requestBody),                          // Serialize request body

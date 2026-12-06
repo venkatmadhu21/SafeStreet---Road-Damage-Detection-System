@@ -7,6 +7,7 @@ import { Search, Filter, Map, Layers, X, ChevronDown, ChevronUp, Sliders, Calend
 
 // Fix for Leaflet marker icons
 import L from 'leaflet';
+import { BACKEND_URL } from "../utils/apiConfig";
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon-2x.png',
@@ -120,7 +121,7 @@ const RoadIssueMap = () => {
         setLoading(true);
         setError(null);
         
-        const response = await fetch("http://localhost:5000/api/road-entries");
+        const response = await fetch(`${BACKEND_URL}/api/road-entries`);
         
         if (!response.ok) {
           throw new Error(`HTTP error! Status: ${response.status}`);

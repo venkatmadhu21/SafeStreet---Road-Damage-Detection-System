@@ -36,7 +36,10 @@ start_time = time.time()
 
 # ======= Load YOLO model =======
 # Define the path to the pre-trained YOLO model weights
-model_path = r'C:\Users\USER\tailwindsample\BACKEND\models\best.pt'
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from huggingface_integration import get_model_path  # resolves local weights or downloads them from Hugging Face
+
+model_path = get_model_path('yolo')
 # Load the YOLO model with the specified weights
 yolo_model = YOLO(model_path)
 # Use half-precision (FP16) if GPU is available, otherwise use full precision (FP32)
@@ -62,7 +65,7 @@ vit_model.head = nn.Sequential(
 )
 # Load the pre-trained weights for our custom ViT model
 # map_location ensures the model loads correctly regardless of training device
-vit_model.load_state_dict(torch.load(r'C:\Users\USER\tailwindsample\BACKEND\models\best_vit_multi_label.pth', map_location=device))
+vit_model.load_state_dict(torch.load(get_model_path('vit'), map_location=device))
 # Move the model to the appropriate device (GPU/CPU)
 vit_model.to(device)
 # Set the model to evaluation mode - disables dropout and uses running stats for batch norm

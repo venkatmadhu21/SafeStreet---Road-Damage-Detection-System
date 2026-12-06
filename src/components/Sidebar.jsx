@@ -11,12 +11,13 @@ import {
   FaLeaf,
 } from "react-icons/fa";
 import { Camera } from "lucide-react";
+import { clearSession, isAdminSession } from "../utils/auth";
 
 const Sidebar = ({ activeTab, userName, userId }) => {
   const navigate = useNavigate();
 
   // Determine if user is admin
-  const isAdmin = userId && userId.startsWith('admin_');
+  const isAdmin = isAdminSession();
   
   // Define navigation items based on user role
   const adminNavItems = [
@@ -44,6 +45,7 @@ const Sidebar = ({ activeTab, userName, userId }) => {
     
     if (tab === "Logout") {
       // Clear all user-specific data
+      clearSession();
       localStorage.removeItem("roadVisionUserId");
       localStorage.removeItem("roadVisionUserName");
       localStorage.removeItem("roadVisionUserType");

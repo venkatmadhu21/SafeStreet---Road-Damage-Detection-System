@@ -23,10 +23,12 @@ import User from './pages/user';                                   // User profi
 import Contact from './pages/Contact';                             // Contact form page
 import Report from './pages/Report';                               // Damage reporting page
 import MapView from './pages/MapView';                             // Map visualization of damage reports
+import RequireAuth from "./components/RequireAuth";
 import 'leaflet/dist/leaflet.css';                                 // CSS for Leaflet maps
+import { BACKEND_URL } from "./utils/apiConfig";
 
 // Setup the WebSocket connection to the backend server
-const socket = io("http://localhost:5000");                        // Initialize Socket.IO connection
+const socket = io(`${BACKEND_URL}`);                        // Initialize Socket.IO connection
 
 // HomePage component combines multiple components to create the landing page
 const HomePage = () => (
@@ -57,34 +59,34 @@ const App = () => {
   }, []);                                                          // Empty dependency array means this runs once on mount
   
   return (
-    <Router>                                                       // BrowserRouter for client-side routing
-      <div className="bg-white text-gray-900">                     // Main container with styling
-      <Navbar />                                                   // Global navigation bar
-      <Routes>                                                     // Routes configuration
-        <Route path="/" element={<HomePage />} />                  // Home page route
-        <Route path="/login" element={<LoginPage />} />            // Login page route
-        <Route path="/about" element={<AboutUs />} />              // About us page route
-        <Route path="/signup" element={<SignupPage />} />          // Signup page route
-        <Route path="/user" element={<User />} />                  // User dashboard route
-        <Route path="/contact" element={<Contact />} />            // Contact page route
-        <Route path="/upload" element={<Upload />} />              // Upload page route
-        <Route path="/authority" element={<AuthorityPage />} />    // Authority dashboard route
-        <Route path="/report" element={<Report />} />              // Report creation route
-        <Route path="/admin" element={<Admin />} />                // Admin dashboard route
-        <Route path="/view" element={<ViewFeed />} />              // View feed route
-        <Route path="/map" element={<MapView />} />                // Map view route
-        <Route path="/demo" element={<Demo />} />                  // Demo page route
+    <Router>
+      <div className="bg-white text-gray-900">
+      <Navbar />
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/about" element={<AboutUs />} />
+        <Route path="/signup" element={<SignupPage />} />
+        <Route path="/user" element={<RequireAuth role="user"><User /></RequireAuth>} />
+        <Route path="/contact" element={<Contact />} />
+        <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
+        <Route path="/authority" element={<RequireAuth role="admin"><AuthorityPage /></RequireAuth>} />
+        <Route path="/report" element={<RequireAuth role="admin"><Report /></RequireAuth>} />
+        <Route path="/admin" element={<RequireAuth role="admin"><Admin /></RequireAuth>} />
+        <Route path="/view" element={<RequireAuth role="admin"><ViewFeed /></RequireAuth>} />
+        <Route path="/map" element={<RequireAuth role="admin"><MapView /></RequireAuth>} />
+        <Route path="/demo" element={<Demo />} />
       </Routes>
 
       {/* ToastContainer for displaying notifications */}
       <ToastContainer 
-        position="bottom-right"                                    // Position notifications at bottom right
-        autoClose={5000}                                           // Auto close after 5 seconds
-        theme="colored"                                            // Use colored theme for better visibility
+        position="bottom-right"
+        autoClose={5000}
+        theme="colored"
       />
       </div>
     </Router>
   );
 };
 
-export default App;                                                // Export the App component as default
+export default App;

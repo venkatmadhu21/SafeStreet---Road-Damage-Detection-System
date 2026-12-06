@@ -5,6 +5,7 @@ import Sidebar from "../components/Sidebar";
 // Import jsPDF directly - no dynamic imports
 import { jsPDF } from "jspdf";
 import { motion, AnimatePresence } from "framer-motion";
+import { BACKEND_URL } from "../utils/apiConfig";
 
 const Report = () => {
   const navigate = useNavigate();
@@ -270,7 +271,7 @@ const Report = () => {
         
         // Using fetch instead of axios for modern browsers
         console.log("Fetching road entries...");
-        const response = await fetch("http://localhost:5000/api/road-entries");
+        const response = await fetch(`${BACKEND_URL}/api/road-entries`);
         
         if (!response.ok) {
           throw new Error(`HTTP error! Status: ${response.status} ${response.statusText}`);
@@ -328,7 +329,7 @@ const Report = () => {
       setDeleting(true);
       
       // Make API call to delete the entry
-      const response = await fetch(`http://localhost:5000/api/road-entries/${deleteModal.entryId}`, {
+      const response = await fetch(`${BACKEND_URL}/api/road-entries/${deleteModal.entryId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json'
@@ -391,8 +392,8 @@ const Report = () => {
       }
       
       // Fetch the road image
-      console.log("Fetching image from:", `http://localhost:5000/${imagePath}`);
-      const response = await fetch(`http://localhost:5000/${imagePath}`);
+      console.log("Fetching image from:", `${BACKEND_URL}/${imagePath}`);
+      const response = await fetch(`${BACKEND_URL}/${imagePath}`);
       
       if (!response.ok) {
         throw new Error(`Failed to fetch image: ${response.status} ${response.statusText}`);
@@ -983,7 +984,7 @@ const Report = () => {
       console.log("Submitting review:", requestBody);
       console.log("Review notes:", reviewForm.notes);
       
-      const response = await fetch('http://localhost:5000/api/review-image-v2', {
+      const response = await fetch(`${BACKEND_URL}/api/review-image-v2`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1107,7 +1108,7 @@ const Report = () => {
                 <div className="relative overflow-hidden rounded-xl shadow-md group">
                   {entry.imagePath ? (
                     <img 
-                      src={`http://localhost:5000/${entry.imagePath}`} 
+                      src={`${BACKEND_URL}/${entry.imagePath}`} 
                       alt="Road issue" 
                       className="w-full h-56 object-cover transition-transform duration-300 group-hover:scale-105"
                       onError={(e) => {
@@ -1645,7 +1646,7 @@ const Report = () => {
                   >
                     <div className="relative">
                       <img
-                        src={`http://localhost:5000/${entry.imagePath}`}
+                        src={`${BACKEND_URL}/${entry.imagePath}`}
                         alt={`Detected road issue ${index + 1}`}
                         className="w-full h-56 object-cover"
                         loading="lazy"

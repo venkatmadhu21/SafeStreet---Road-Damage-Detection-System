@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Dashboard from "../components/Dashboard";
 import Sidebar from "../components/Sidebar";
+import { BACKEND_URL } from "../utils/apiConfig";
 
 const User = () => {
   const [username, setUsername] = useState("");
@@ -61,7 +62,7 @@ const User = () => {
 
       // Verify with server
       try {
-        const response = await fetch('http://localhost:5000/api/verify-auth', {
+        const response = await fetch(`${BACKEND_URL}/api/verify-auth`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ userId })

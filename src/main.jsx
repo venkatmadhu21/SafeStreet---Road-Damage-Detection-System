@@ -5,6 +5,7 @@ import App from './App.jsx'
 import './index.css'
 import 'leaflet/dist/leaflet.css';
 import SimpleLoader from './components/SimpleLoader.jsx';
+import { installAuthInterceptors } from "./utils/auth";
 
 const Root = () => {
   const [loading, setLoading] = useState(true);
@@ -24,5 +25,7 @@ const Root = () => {
     </React.StrictMode>
   );
 };
+
+installAuthInterceptors();
 
 ReactDOM.createRoot(document.getElementById('root')).render(<Root />)
