@@ -13,9 +13,10 @@ import { Server } from "socket.io";           // Imports Socket.IO server for re
 import http from "http";                      // Imports HTTP module to create the server
 import nodemailer from "nodemailer";
 import jwt from "jsonwebtoken";               // JSON Web Tokens for stateless authentication
-import crypto from "crypto";          // Imports nodemailer for sending emails
+import crypto from "crypto";
+import { EventEmitter } from "events";          // Imports nodemailer for sending emails
 // Load environment variables from .env file
-dotenv.config();
+dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') }); // always BACKEND/.env, whatever the cwd is
 
 // Configuration Setup - Server and database settings
 const PORT = process.env.PORT || 5000;        // Sets server port from environment or defaults to 5000
@@ -29,8 +30,21 @@ if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   console.error('FATAL: JWT_SECRET must be set in production');
   process.exit(1);
 }
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex');
-if (!process.env.JWT_SECRET) console.warn('WARNING: JWT_SECRET not set - using a random secret (tokens are invalidated on restart)');
+// Dev convenience: without JWT_SECRET, generate one and keep it in BACKEND/.jwt_secret (gitignored)
+// so logins survive server restarts. Production must set JWT_SECRET explicitly (checked above).
+const loadDevSecret = () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '.jwt_secret');
+  try {
+    if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8').trim();
+    const secret = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(file, secret, { mode: 0o600 });
+    return secret;
+  } catch {
+    return crypto.randomBytes(48).toString('hex');
+  }
+};
+const JWT_SECRET = process.env.JWT_SECRET || loadDevSecret();
+if (!process.env.JWT_SECRET) console.warn('WARNING: JWT_SECRET not set - using a local dev secret from BACKEND/.jwt_secret');
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin123@gmail.com';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin1234567890';
@@ -56,14 +70,119 @@ const requireAdmin = (req, res, next) =>
     next();
   });
 
+
+// ---- Persistent Python workers ----
+// predict.py (road check, CLIP) and detect.py (YOLO + ViT damage analysis) take tens of seconds to start
+// (torch/transformers imports + model loading). Each runs as one long-lived process fed one request per line;
+// a reply ends with a '<<DONE>>' line. Requests are queued, guarded by a watchdog and the process auto-restarts.
+function createPythonWorker(scriptName, { timeoutMs = 120000, prewarm = false } = {}) {
+  const script = path.join(__dirname, 'models', scriptName);
+  let proc = null;
+  let buf = '';
+  let busy = null;
+  const queue = [];
+
+  const start = () => {
+    buf = '';
+    const w = spawn(PYTHON_BIN, [script, '--serve'], { env: { ...process.env, PYTHONUNBUFFERED: '1' }, windowsHide: true });
+    proc = w;
+    w.stdout.on('data', (d) => {
+      buf += d.toString();
+      let m;
+      while ((m = /<<DONE>>\r?\n/.exec(buf)) !== null) {
+        const out = buf.slice(0, m.index);
+        buf = buf.slice(m.index + m[0].length);
+        const job = busy;
+        busy = null;
+        if (job) job.finish(out);
+        next();
+      }
+    });
+    w.stderr.on('data', (d) => {
+      if (busy) busy.stderr.emit('data', d);
+      else console.error(`${scriptName} worker:`, d.toString());
+    });
+    w.on('close', () => {
+      if (proc === w) proc = null;
+      const job = busy;
+      busy = null;
+      if (job) job.finish('');
+      next();
+    });
+  };
+
+  function next() {
+    if (busy || queue.length === 0) return;
+    if (!proc) start();
+    busy = queue.shift();
+    const job = busy;
+    job.timer = setTimeout(() => { if (proc) proc.kill(); }, timeoutMs);
+    proc.stdin.write(job.line + '\n');
+  }
+
+  // Returns an object shaped like a spawned process (stdout/stderr emitters, 'close', kill()) backed by the worker.
+  const run = (line) => {
+    const job = new EventEmitter();
+    job.stdout = new EventEmitter();
+    job.stderr = new EventEmitter();
+    job.line = line;
+    job.done = false;
+    job.finish = (out) => {
+      if (job.done) return;
+      job.done = true;
+      clearTimeout(job.timer);
+      if (out) job.stdout.emit('data', Buffer.from(out));
+      job.emit('close', out ? 0 : 1);
+    };
+    job.kill = () => {
+      const i = queue.indexOf(job);
+      if (i >= 0) { queue.splice(i, 1); job.finish(''); }
+      else if (busy === job && proc) proc.kill(); // restarts on the next request
+    };
+    queue.push(job);
+    next();
+    return job;
+  };
+
+  return { run, warm: () => { if (!proc && queue.length === 0) start(); } };
+}
+
+const predictWorker = createPythonWorker('predict.py');
+const detectWorker = createPythonWorker('detect.py', { timeoutMs: 180000 });
+const runPredict = (imagePath) => predictWorker.run(imagePath);
+const runDetect = (imagePath, lat, lon) => detectWorker.run([imagePath, lat ?? '', lon ?? ''].join('\t'));
+
+// Regular users may only see/act on their own records; admins may pass any userId (or none = everyone).
+const scopedUserId = (req, supplied) => (req.auth.role === 'admin' ? (supplied || undefined) : req.auth.uid);
+
+// Minimal in-memory rate limiter (per IP + route) for public endpoints: login, OTP, signup, feedback.
+// Use a shared store (e.g. Redis) instead if you run several backend instances.
+const rateBuckets = new Map();
+const rateLimit = (max, windowMs) => (req, res, next) => {
+  const key = `${req.ip}:${req.path}`;
+  const now = Date.now();
+  const b = rateBuckets.get(key);
+  if (!b || now > b.reset) {
+    rateBuckets.set(key, { count: 1, reset: now + windowMs });
+    return next();
+  }
+  if (++b.count > max) {
+    res.set('Retry-After', String(Math.ceil((b.reset - now) / 1000)));
+    return res.status(429).json({ error: 'Too many requests, please try again later.' });
+  }
+  next();
+};
+setInterval(() => { const now = Date.now(); for (const [k, b] of rateBuckets) if (now > b.reset) rateBuckets.delete(k); }, 10 * 60 * 1000).unref();
+
 // Define storage directories based on environment
 const isProduction = process.env.NODE_ENV === 'production'; // Checks if running in production
-const STORAGE_DIR = isProduction ? '/tmp' : __dirname;      // Uses /tmp in production, local directory in development
+const STORAGE_DIR = process.env.STORAGE_DIR || (isProduction ? '/tmp' : __dirname); // set STORAGE_DIR to a persistent volume (e.g. /data) in production      // Uses /tmp in production, local directory in development
 const UPLOADS_DIR = path.join(STORAGE_DIR, isProduction ? 'uploads' : 'uploads'); // Path for uploaded images
 const FINAL_DIR = path.join(STORAGE_DIR, isProduction ? 'final' : 'final');       // Path for processed images
 
 // Server Setup - Create Express and HTTP server instances
 const app = express();                        // Creates Express application
+app.set('trust proxy', 1);                    // behind a platform proxy (HF Spaces, Render, ...): use the real client IP
 const server = http.createServer(app);        // Creates HTTP server with Express app
 
 // Socket.IO Setup - Real-time communication server
@@ -383,6 +502,13 @@ io.on("connection", (socket) => {             // Handles new socket connections
 
 // Utility Functions - Helper functions for various operations
 
+
+// Safe file name stem from a user-supplied upload name: no paths, no non-ASCII, no spaces
+const safeBaseName = (name) => {
+  const stem = path.basename(String(name || 'image').split(String.fromCharCode(92)).join('/')).split('.')[0];
+  return stem.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'image';
+};
+
 const getFormattedTimestamp = () => {         // Creates formatted timestamp for filenames
   const now = new Date();
   return now
@@ -396,7 +522,8 @@ const getFormattedTimestamp = () => {         // Creates formatted timestamp for
 // --- /predict --- Initial road image prediction endpoint
 app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { // Handles image prediction requests
   try {
-    const { latitude, longitude, address, userId } = req.body; // Gets data from request body
+    const { latitude, longitude, address } = req.body; // Gets data from request body
+    const userId = req.auth.role === 'admin' ? (req.body.userId || req.auth.uid) : req.auth.uid; // never trust a client-supplied id for regular users
     if (!req.file) return res.status(400).json({ error: "No image file received!" }); // Validates file
 
     const timestamp = getFormattedTimestamp();
@@ -415,7 +542,7 @@ app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { 
     const pythonScriptPath = path.join(__dirname, 'models', 'predict.py');
     
     console.log(`Running Python prediction: ${pythonExecutable} ${pythonScriptPath} ${tempImagePath}`);
-    const pythonProcess = spawn(pythonExecutable, [pythonScriptPath, tempImagePath]); // Spawns Python process
+    const pythonProcess = runPredict(tempImagePath); // Persistent worker (models stay loaded)
 
     let predictionResult = "";
 
@@ -440,7 +567,7 @@ app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { 
       // Extract just the prediction from the output
       const outputLines = predictionResult.trim().split('\n');
       const lastLine = outputLines[outputLines.length - 1];
-      const result = lastLine.split(' ')[0]; // Gets just "Road" or "Not a Road"
+      const result = lastLine.trim(); // "Road" or "Not a Road"
       
       // Extract confidence score
       let confidence = 0;
@@ -463,7 +590,7 @@ app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { 
       let savedImagePath = null;
       
       if (result.toLowerCase() === "road") {
-        const originalName = req.file.originalname.replace(/\s+/g, "_");
+        const originalName = safeBaseName(req.file.originalname);
         const filename = `${originalName.split(".")[0]}_${timestamp}.jpg`;
         savedImagePath = path.join("uploads", filename);
         const fullSavedPath = path.join(UPLOADS_DIR, filename);
@@ -548,7 +675,7 @@ app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res
     
     // Process image with maximum efficiency
     const timestamp = getFormattedTimestamp();
-    const originalName = req.file.originalname.replace(/\s+/g, "_").split(".")[0];
+    const originalName = safeBaseName(req.file.originalname);
     const finalFilename = `analyze_${originalName}_${timestamp}.jpg`;
     const finalImagePath = path.join("uploads", finalFilename);
 
@@ -596,22 +723,12 @@ app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res
     // Function to run the Python process
     function runPythonProcess() {
       // Use the original detection script with optimizations
-      const pythonProcess = spawn(PYTHON_BIN, [
-        path.join(__dirname, "models", "detect.py"),
-        finalImagePath,
-        req.body.latitude || "",
-        req.body.longitude || ""
-      ], {
-        // Set higher process priority
-        windowsHide: true,
-        // Optimize environment variables
-        env: {
-          ...process.env,
-          PYTHONUNBUFFERED: "1", // Disable buffering for faster output
-          OMP_NUM_THREADS: "4",  // Optimize OpenMP threads
-          MKL_NUM_THREADS: "4"   // Optimize MKL threads
-        }
-      });
+      // Persistent worker: YOLO + ViT stay loaded between requests
+      const pythonProcess = runDetect(
+        path.join(STORAGE_DIR, finalImagePath), // absolute: independent of the server's cwd and /tmp storage in production
+        req.body.latitude,
+        req.body.longitude
+      );
 
       // Set timeout to prevent hanging
       const timeout = setTimeout(() => {
@@ -863,10 +980,15 @@ app.post("/save-canvas", requireAuth, async (req, res) => {
 });
 
 // --- /api/feedback ---
-app.post("/api/feedback", async (req, res) => {
+app.post("/api/feedback", rateLimit(10, 60 * 60 * 1000), async (req, res) => {
   try {
-    const { name, email, subject, message } = req.body;
-    const feedback = new Feedback({ name, email, subject, message });
+    const { name, email, subject, message } = req.body || {};
+    const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+    const fields = { name: clean(name, 100), email: clean(email, 200), subject: clean(subject, 200), message: clean(message, 5000) };
+    if (!fields.name || !fields.message || !fields.email.includes('@')) {
+      return res.status(400).json({ message: "Name, a valid email and a message are required." });
+    }
+    const feedback = new Feedback(fields);
     await feedback.save();
     res.status(200).json({ message: "Feedback submitted!" });
   } catch (error) {
@@ -887,7 +1009,7 @@ app.get("/api/feedbacks", requireAdmin, async (req, res) => {
 });
 
 // --- /api/feedbacks/:id ---
-app.patch("/api/feedbacks/:id", async (req, res) => {
+app.patch("/api/feedbacks/:id", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { completed, userId } = req.body;
@@ -1079,7 +1201,7 @@ const generateOTP = () => {
 };
 
 // --- /api/generate-otp ---
-app.post("/api/generate-otp", async (req, res) => {
+app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   try {
     console.log("Received generate-otp request:", req.body);
     
@@ -1226,7 +1348,7 @@ app.post("/api/generate-otp", async (req, res) => {
 });
 
 // --- /api/verify-otp ---
-app.post("/api/verify-otp", async (req, res) => {
+app.post("/api/verify-otp", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
   try {
     console.log("Received OTP verification request:", req.body);
     
@@ -1301,7 +1423,7 @@ app.post("/api/verify-otp", async (req, res) => {
 });
 
 // --- /api/signup --- (Direct signup endpoint without OTP)
-app.post("/api/signup", async (req, res) => {
+app.post("/api/signup", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   try {
     console.log("Received signup request:", req.body);
     
@@ -1349,7 +1471,7 @@ app.post("/api/signup", async (req, res) => {
 });
 
 // --- /api/signup-with-otp --- (OTP-based signup)
-app.post("/api/signup-with-otp", async (req, res) => {
+app.post("/api/signup-with-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   try {
     console.log("Received signup-with-otp request:", req.body);
     
@@ -1398,9 +1520,12 @@ app.post("/api/signup-with-otp", async (req, res) => {
 });
  
 // --- /api/login ---
-app.post("/api/login", async (req, res) => {
+app.post("/api/login", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
   try {
     const { email, password } = req.body;
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+      return res.status(400).json({ error: "Email and password are required" });
+    }
     
     console.log(`Login attempt for email: ${email}`);
     
@@ -1518,7 +1643,7 @@ app.post("/api/verify-auth", async (req, res) => {
 // --- /api/road-entries ---
 app.get("/api/road-entries", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user
     const query = userId ? { userId } : {};
@@ -1542,6 +1667,11 @@ app.delete("/api/road-entries/:id", requireAuth, async (req, res) => {
     }
     
     // Find and delete the entry
+    // Only the owner (or an admin) may delete an entry
+    const existing = await RoadEntry.findById(id);
+    if (existing && req.auth.role !== 'admin' && existing.userId !== req.auth.uid) {
+      return res.status(403).json({ error: "You can only delete your own entries" });
+    }
     const result = await RoadEntry.findByIdAndDelete(id);
     
     if (!result) {
@@ -1574,6 +1704,9 @@ app.delete("/api/road-entries/:id", requireAuth, async (req, res) => {
 app.get("/api/user/:id", requireAuth, async (req, res) => {
   try {
     const userId = req.params.id;
+    if (req.auth.role !== 'admin' && userId !== req.auth.uid) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
     
     // Check if it's a MongoDB ObjectId
     if (userId.match(/^[0-9a-f]{24}$/i)) {
@@ -1687,7 +1820,7 @@ app.delete("/api/road-data/:id", requireAdmin, async (req, res) => {
 // --- /api/dashboard-stats ---
 app.get("/api/dashboard-stats", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
     
     // Get current date and calculate dates for time-based queries
@@ -1771,7 +1904,7 @@ app.get("/api/dashboard-stats", requireAuth, async (req, res) => {
 // --- /api/report-stats ---
 app.get("/api/report-stats", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user (for regular users)
     // For admin users, we typically want to see all data
@@ -1803,7 +1936,7 @@ app.get("/api/report-stats", requireAuth, async (req, res) => {
 // --- /api/road-stats ---
 app.get("/api/road-stats", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // Get all road data
     const query = userId ? { userId } : {};
@@ -1860,7 +1993,7 @@ app.get("/api/road-stats", requireAuth, async (req, res) => {
 // --- /api/weekly-reports ---
 app.get("/api/weekly-reports", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user (for regular users)
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
@@ -1898,7 +2031,7 @@ app.get("/api/weekly-reports", requireAuth, async (req, res) => {
 // --- /api/damage-distribution ---
 app.get("/api/damage-distribution", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user (for regular users)
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
@@ -2000,7 +2133,7 @@ app.get("/api/damage-distribution", requireAuth, async (req, res) => {
 // --- /api/severity-breakdown ---
 app.get("/api/severity-breakdown", requireAuth, async (req, res) => {
   try {
-    const { userId } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user (for regular users)
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
@@ -2043,7 +2176,8 @@ app.get("/api/severity-breakdown", requireAuth, async (req, res) => {
 // --- /api/recent-reports ---
 app.get("/api/recent-reports", requireAuth, async (req, res) => {
   try {
-    const { userId, limit = 5 } = req.query;
+    const { limit = 5 } = req.query;
+    const userId = scopedUserId(req, req.query.userId);
     
     // If userId is provided, filter by user (for regular users)
     const query = userId && !userId.startsWith('admin_') ? { userId } : {};
@@ -2295,5 +2429,7 @@ app.post("/api/review-image-v2", requireAdmin, async (req, res) => {
 
 // --- Start server ---
 server.listen(PORT, () => {
+  predictWorker.warm();  // pre-warm the road-check models
+  detectWorker.warm();   // pre-warm YOLO + ViT
   console.log(` Server is running at http://localhost:${PORT}`);
 });

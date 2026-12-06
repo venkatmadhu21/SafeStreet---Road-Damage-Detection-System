@@ -1540,14 +1540,14 @@ const Report = () => {
     return (
       <div className="flex bg-gray-50 min-h-screen">
         {/* Delete Confirmation Modal */}
-        <DeleteConfirmationModal />
+        {DeleteConfirmationModal()}
         
         {/* Sidebar Component */}
         <Sidebar activeTab={activeTab} userName={userName} userId={userId} />
         
         {/* Main content with left margin to account for fixed sidebar */}
         <div className="flex-1 p-8 ml-64">
-          <ReviewModal />
+          {ReviewModal()}
           <div className="max-w-7xl mx-auto">
             <header className="py-8">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between">
@@ -1628,7 +1628,7 @@ const Report = () => {
               </div>
               
               {/* Filter Panel */}
-              <FilterPanel />
+              {FilterPanel()}
             </header>
             
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

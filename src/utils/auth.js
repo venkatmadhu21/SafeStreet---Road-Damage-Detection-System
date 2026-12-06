@@ -60,6 +60,7 @@ export const saveSession = (data) => {
 };
 
 export const clearSession = () => {
+  lastVerified = { token: null, at: 0, result: null };
   localStorage.removeItem(TOKEN_KEY);
   LEGACY_KEYS.forEach((k) => localStorage.removeItem(k));
 };
@@ -67,9 +68,14 @@ export const clearSession = () => {
 // Ask the server to validate the token (and re-check the role in the database).
 // Resolves to the server's user info, null if the token is rejected, or the local
 // session if the server is unreachable (so a network blip doesn't log people out).
+let lastVerified = { token: null, at: 0, result: null };
 export const verifySession = async () => {
   const session = getSession();
   if (!session) return null;
+  // Re-use a recent successful check (route changes shouldn't each hit the server)
+  if (lastVerified.token === session.token && Date.now() - lastVerified.at < 30000 && lastVerified.result) {
+    return lastVerified.result;
+  }
   try {
     const res = await fetch(`${BACKEND_URL}/api/verify-auth`, {
       method: "POST",
@@ -87,7 +93,9 @@ export const verifySession = async () => {
     }
     const role = data.isAdmin ? "admin" : "user";
     syncLegacyKeys({ userId: data.userId || session.userId, name: data.name, userType: role });
-    return { ...session, role, isAdmin: role === "admin", name: data.name || session.name };
+    const result = { ...session, role, isAdmin: role === "admin", name: data.name || session.name };
+    lastVerified = { token: session.token, at: Date.now(), result };
+    return result;
   } catch {
     return session;
   }

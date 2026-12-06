@@ -492,10 +492,10 @@ const AuthorityPage = () => {
   return (
     <div className="min-h-screen flex bg-gray-50">
       {/* Image Modal */}
-      <ImageModal />
+      {ImageModal()}
       
       {/* Delete Confirmation Modal */}
-      <DeleteConfirmationModal />
+      {DeleteConfirmationModal()}
       
       {/* Sidebar Component */}
       <Sidebar activeTab={activeTab} userName={userName} userId={userId} />

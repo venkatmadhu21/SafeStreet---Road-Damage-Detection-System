@@ -37,7 +37,7 @@ const Hero = () => {
           muted
           loop
           playsInline
-          preload="auto"
+          preload="metadata"
           className="w-full max-w-[400px] max-h-[580px] rounded-lg shadow-xl object-cover"
         >
           <source src="/heroo.mp4" type="video/mp4" />

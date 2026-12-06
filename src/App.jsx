@@ -1,34 +1,36 @@
 // Import necessary React and routing libraries
-import React, { useEffect } from "react";                          // Core React library with useEffect hook for side effects
-import { BrowserRouter as Router, Routes, Route } from "react-router-dom"; // React Router for navigation
+import React, { useEffect, lazy, Suspense } from "react";                          // Core React library with useEffect hook for side effects
+import { BrowserRouter as Router, Routes, Route, useLocation } from "react-router-dom"; // React Router for navigation
 import { ToastContainer, toast } from "react-toastify";            // Toast notifications library
 import "react-toastify/dist/ReactToastify.css";                    // Styles for toast notifications
 import { io } from "socket.io-client";                             // Socket.IO client for real-time communication
 
 // Import all page components
-import Demo from "./pages/Demo";                                   // Demo page for showcasing features
-import Admin from "./pages/Admin";                                 // Admin dashboard for system management
 import Navbar from './components/Navbar';                          // Navigation bar component
 import Hero from './components/Hero';                              // Hero section for landing page
-import ViewFeed from './pages/ViewFeed';                           // Feed view for damage reports
 import Features from './components/Features';                      // Features showcase component
 import Testimonials from './components/Testimonials';              // User testimonials component
 import Footer from './components/Footer';                          // Footer component
-import SignupPage from './pages/SignupPage';                       // User registration page
-import LoginPage from './pages/LoginPage';                         // User login page
-import AboutUs from './pages/AboutUs';                             // About us information page
-import AuthorityPage from './pages/AuthorityPage';                 // Municipal authority dashboard
-import Upload from './pages/Upload';                               // Image upload and analysis page
-import User from './pages/user';                                   // User profile and dashboard
-import Contact from './pages/Contact';                             // Contact form page
-import Report from './pages/Report';                               // Damage reporting page
-import MapView from './pages/MapView';                             // Map visualization of damage reports
 import RequireAuth from "./components/RequireAuth";
+import { getSession } from "./utils/auth";
 import 'leaflet/dist/leaflet.css';                                 // CSS for Leaflet maps
 import { BACKEND_URL } from "./utils/apiConfig";
 
-// Setup the WebSocket connection to the backend server
-const socket = io(`${BACKEND_URL}`);                        // Initialize Socket.IO connection
+
+// Route-level code splitting: each page is downloaded only when it is visited
+const Demo = lazy(() => import('./pages/Demo'));
+const Admin = lazy(() => import('./pages/Admin'));
+const ViewFeed = lazy(() => import('./pages/ViewFeed'));
+const SignupPage = lazy(() => import('./pages/SignupPage'));
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const AboutUs = lazy(() => import('./pages/AboutUs'));
+const AuthorityPage = lazy(() => import('./pages/AuthorityPage'));
+const Upload = lazy(() => import('./pages/Upload'));
+const User = lazy(() => import('./pages/user'));
+const Contact = lazy(() => import('./pages/Contact'));
+const Report = lazy(() => import('./pages/Report'));
+const MapView = lazy(() => import('./pages/MapView'));
+
 
 // HomePage component combines multiple components to create the landing page
 const HomePage = () => (
@@ -40,28 +42,34 @@ const HomePage = () => (
   </>
 );
 
+// Authenticated socket for admin toasts. Only connects for a logged-in admin (the server drops unauthenticated
+// sockets after 30s, so an anonymous global socket would just reconnect in a loop).
+const AdminNotifier = () => {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const session = getSession();
+    if (!session?.isAdmin) return undefined;
+    const socket = io(`${BACKEND_URL}`, { transports: ["websocket", "polling"] });
+    socket.on("connect", () => socket.emit("authenticate", session.token));
+    socket.on("admin-notification", (data) => {
+      toast.info(`New image uploaded: ${data.imagePath}`, { icon: "🚧" });
+    });
+    return () => {
+      socket.off("admin-notification");
+      socket.disconnect();
+    };
+  }, [pathname]); // re-evaluated after login/logout navigations
+  return null;
+};
+
 // Main App component that sets up routing and global notifications
 const App = () => {
-  // Set up WebSocket listeners when component mounts
-  useEffect(() => {
-    // Listen for admin notifications about new uploads
-    socket.on("admin-notification", (data) => {
-      // Display toast notification when new image is uploaded
-      toast.info(`New image uploaded: ${data.imagePath}`, {
-        icon: "🚧",                                                // Road work icon for notifications
-      });
-    });
-
-    // Clean up event listeners when component unmounts
-    return () => {
-      socket.off("admin-notification");                            // Remove event listener
-    };
-  }, []);                                                          // Empty dependency array means this runs once on mount
-  
   return (
     <Router>
+      <AdminNotifier />
       <div className="bg-white text-gray-900">
       <Navbar />
+      <Suspense fallback={<div className="min-h-screen" />}>
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
@@ -77,6 +85,7 @@ const App = () => {
         <Route path="/map" element={<RequireAuth role="admin"><MapView /></RequireAuth>} />
         <Route path="/demo" element={<Demo />} />
       </Routes>
+      </Suspense>
 
       {/* ToastContainer for displaying notifications */}
       <ToastContainer 

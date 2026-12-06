@@ -8,16 +8,18 @@ import SimpleLoader from './components/SimpleLoader.jsx';
 import { installAuthInterceptors } from "./utils/auth";
 
 const Root = () => {
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !sessionStorage.getItem('splashShown'));
 
   useEffect(() => {
-    // Simulate loading time
+    if (!loading) return;
+    // Brand splash: shown once per browser session, not on every reload
     const timer = setTimeout(() => {
+      sessionStorage.setItem('splashShown', '1');
       setLoading(false);
-    }, 2000);
+    }, 800);
 
     return () => clearTimeout(timer);
-  }, []);
+  }, [loading]);
 
   return (
     <React.StrictMode>

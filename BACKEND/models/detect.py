@@ -462,8 +462,65 @@ def save_to_mongodb(data, image_path):
         # Log any errors but don't crash the program
         print(f"MongoDB error (non-critical): {e}")
 
+def warm_up():
+    """Run one throw-away inference through YOLO and the ViT so the first real request isn't slow
+    (lazy init, memory allocation). Does not change any model state used for real requests."""
+    try:
+        import tempfile
+        dummy = Image.new("RGB", (640, 640), (128, 128, 128))
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+            dummy.save(f, "JPEG")
+            tmp = f.name
+        try:
+            run_detection(tmp, location={"latitude": None, "longitude": None})
+        finally:
+            os.remove(tmp)
+    except Exception as e:
+        print(f"warm-up skipped: {e}", file=sys.stderr)
+
+
+def serve():
+    """Long-lived worker. Reads 'image_path<TAB>latitude<TAB>longitude' lines from stdin and answers each
+    with the usual output (timing lines + a final JSON line) followed by '<<DONE>>'.
+    Models stay loaded between requests, so only the first request pays the start-up cost."""
+    import io
+    import contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        warm_up()
+    real_out = sys.__stdout__
+    for line in sys.stdin:
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        started = time.time()
+        parts = line.split("\t")
+        image_path = parts[0]
+        def _num(i):
+            try:
+                return float(parts[i]) if len(parts) > i and parts[i] else None
+            except ValueError:
+                return None
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                if not os.path.exists(image_path):
+                    result = {"error": f"Image file {image_path} not found."}
+                else:
+                    result = run_detection(image_path, location={"latitude": _num(1), "longitude": _num(2)})
+                result["total_script_time"] = round(time.time() - started, 2)
+                print(f"Total script execution time: {result['total_script_time']} seconds")
+            except Exception as e:
+                result = {"error": f"Detection failed: {e}"}
+            print(json.dumps(result))
+        real_out.write(buf.getvalue() + "<<DONE>>\n")
+        real_out.flush()
+
+
 # ======= Script Entry Point =======
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--serve":
+        serve()
+        sys.exit(0)
     # Start timing the entire script execution
     script_start = time.time()
     

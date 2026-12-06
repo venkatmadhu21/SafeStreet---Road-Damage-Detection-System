@@ -16,7 +16,7 @@ import {
 } from "recharts";
 import { BACKEND_URL } from "../utils/apiConfig";
 import { getToken } from "../utils/auth";
-import { clearSession, isAdminSession } from "../utils/auth";
+import { clearSession, isAdminSession, getSession } from "../utils/auth";
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -104,71 +104,13 @@ const Dashboard = () => {
     }
   };
 
-  // Get user info from localStorage on component mount
+  // Identify the user from the JWT session. Access/role checks are done by the <RequireAuth> route guard.
   useEffect(() => {
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
-    const storedUserType = localStorage.getItem('roadVisionUserType');
-    const storedIsAdmin = localStorage.getItem('roadVisionIsAdmin');
-    
-    console.log("Dashboard component mounted with stored values:", {
-      userId: storedUserId,
-      userName: storedUserName,
-      userType: storedUserType,
-      isAdmin: storedIsAdmin
-    });
-    
-    if (!storedUserId) {
-      // If no user ID is found, redirect to login
-      console.log("No user ID found, redirecting to login");
-      navigate('/');
-      return; // Stop execution to prevent setting state after redirect
-    }
-    
-    // Set initial state from localStorage
-    setUserId(storedUserId);
-    if (storedUserName) {
-      setUserName(storedUserName);
-    }
-    
-    // Check if this is an admin user by stored value first, then by ID prefix as fallback
-    const isAdmin = storedIsAdmin === 'true' || (storedUserType === 'admin') || storedUserId.startsWith('admin_');
-    
-    // If user is admin but on user dashboard, redirect to admin page
-    if (isAdmin) {
-      console.log("Admin user detected in Dashboard component, redirecting to admin page");
-      // Add a small delay to prevent potential redirect loops
-      setTimeout(() => {
-        navigate('/admin');
-      }, 100);
-      return; // Stop execution to prevent setting state after redirect
-    }
-    
-    // For regular users, verify with server
-    verifyAuthentication(storedUserId);
-    
-    // Set up a periodic check but with less frequent interval to reduce server load
-    const authCheckInterval = setInterval(() => {
-      const currentUserId = localStorage.getItem('roadVisionUserId');
-      const currentIsAdmin = localStorage.getItem('roadVisionIsAdmin');
-      
-      // If user ID is removed, redirect to login
-      if (!currentUserId) {
-        console.log("User ID no longer found, redirecting to login");
-        navigate('/');
-        return;
-      }
-      
-      // Only verify non-admin users with the server
-      if (currentIsAdmin !== 'true' && !currentUserId.startsWith('admin_')) {
-        verifyAuthentication(currentUserId);
-      }
-      
-    }, 60000); // Check every 60 seconds (reduced from 30s)
-    
-    // Clean up interval on component unmount
-    return () => clearInterval(authCheckInterval);
-  }, [navigate]);
+    const session = getSession();
+    if (!session) return;
+    setUserId(session.userId);
+    if (session.name) setUserName(session.name);
+  }, []);
 
   // Camera
   const [streamActive, setStreamActive] = useState(false);
@@ -1186,8 +1128,8 @@ const Dashboard = () => {
   return (
     <div className="flex h-screen bg-gray-100">
       {/* Notification Panels */}
-      <NotificationPanel />
-      <NotificationHistoryPanel />
+      {NotificationPanel()}
+      {NotificationHistoryPanel()}
       
       {/* Notification Badge */}
       {notifications.filter(n => !n.read).length > 0 && !showNotification && !showNotificationHistory && (

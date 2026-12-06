@@ -4,3 +4,4 @@ uploads/*
 !uploads/.gitkeep
 final/*
 !final/.gitkeep
+.jwt_secret
