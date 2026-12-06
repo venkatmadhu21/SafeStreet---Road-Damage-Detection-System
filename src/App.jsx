@@ -3,7 +3,6 @@ import React, { useEffect, lazy, Suspense } from "react";                       
 import { BrowserRouter as Router, Routes, Route, useLocation } from "react-router-dom"; // React Router for navigation
 import { ToastContainer, toast } from "react-toastify";            // Toast notifications library
 import "react-toastify/dist/ReactToastify.css";                    // Styles for toast notifications
-import { io } from "socket.io-client";                             // Socket.IO client for real-time communication
 
 // Import all page components
 import Navbar from './components/Navbar';                          // Navigation bar component
@@ -12,6 +11,8 @@ import Features from './components/Features';                      // Features s
 import Testimonials from './components/Testimonials';              // User testimonials component
 import Footer from './components/Footer';                          // Footer component
 import RequireAuth from "./components/RequireAuth";
+import ErrorBoundary from "./components/ErrorBoundary";
+import ServerStatus from "./components/ServerStatus";
 import { getSession } from "./utils/auth";
 import 'leaflet/dist/leaflet.css';                                 // CSS for Leaflet maps
 import { BACKEND_URL } from "./utils/apiConfig";
@@ -49,27 +50,45 @@ const AdminNotifier = () => {
   useEffect(() => {
     const session = getSession();
     if (!session?.isAdmin) return undefined;
-    const socket = io(`${BACKEND_URL}`, { transports: ["websocket", "polling"] });
-    socket.on("connect", () => socket.emit("authenticate", session.token));
-    socket.on("admin-notification", (data) => {
-      toast.info(`New image uploaded: ${data.imagePath}`, { icon: "🚧" });
+    let socket;
+    let cancelled = false;
+    // Loaded on demand: regular visitors never download the realtime library.
+    import("socket.io-client").then(({ io }) => {
+      if (cancelled) return;
+      socket = io(`${BACKEND_URL}`, { transports: ["websocket", "polling"] });
+      socket.on("connect", () => socket.emit("authenticate", session.token));
+      socket.on("admin-notification", (data) => {
+        toast.info(`New image uploaded: ${data.imagePath}`, { icon: "🚧" });
+      });
     });
     return () => {
-      socket.off("admin-notification");
-      socket.disconnect();
+      cancelled = true;
+      if (socket) {
+        socket.off("admin-notification");
+        socket.disconnect();
+      }
     };
   }, [pathname]); // re-evaluated after login/logout navigations
   return null;
 };
+
+// Slim bar shown while a route's code is downloading (the page itself stays put - no layout jump)
+const RouteLoader = () => (
+  <div className="fixed inset-x-0 top-0 z-[55] h-0.5 overflow-hidden bg-green-100" role="progressbar" aria-label="Loading page">
+    <div className="h-full w-full bg-green-600 route-loader-bar" />
+  </div>
+);
 
 // Main App component that sets up routing and global notifications
 const App = () => {
   return (
     <Router>
       <AdminNotifier />
+      <ServerStatus />
       <div className="bg-white text-gray-900">
       <Navbar />
-      <Suspense fallback={<div className="min-h-screen" />}>
+      <ErrorBoundary>
+      <Suspense fallback={<RouteLoader />}>
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
@@ -86,6 +105,7 @@ const App = () => {
         <Route path="/demo" element={<Demo />} />
       </Routes>
       </Suspense>
+      </ErrorBoundary>
 
       {/* ToastContainer for displaying notifications */}
       <ToastContainer 

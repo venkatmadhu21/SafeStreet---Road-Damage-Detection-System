@@ -2,67 +2,26 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- Favicon with circular mask -->
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="alternate icon" type="image/png" type="image/svg+xml" href="/lago.png" />
-    <link rel="alternate icon" type="image/png" href="/lago.png" />
-    <link rel="apple-touch-icon" href="/lago.png">
+    <link rel="icon" type="image/svg+xml" href="/inspectify-icon.svg" />
+    <link rel="alternate icon" type="image/png" href="/lago-192.png" />
+    <link rel="apple-touch-icon" href="/lago-192.png" />
     
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     
     <title>Inspectify - Streamline Road Inspection with AI</title>
     
     <style>
-      /* Dark mode variables */
-      :root {
-        --bg-primary: #ffffff;
-        --bg-secondary: #f9fafb;
-        --text-primary: #111827;
-        --text-secondary: #4b5563;
-        --border-color: #e5e7eb;
-        --card-bg: #ffffff;
-      }
-      
-      .dark-mode {
-        --bg-primary: #111827;
-        --bg-secondary: #1f2937;
-        --text-primary: #f9fafb;
-        --text-secondary: #e5e7eb;
-        --border-color: #374151;
-        --card-bg: #1f2937;
-      }
-      
-      /* Apply dark mode styles */
-      .dark-mode body {
-        background-color: var(--bg-primary);
-        color: var(--text-primary);
-      }
-      
-      /* Ensure smooth transitions */
-      body, div, section, header, footer, main, aside, nav {
-        transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
-      }
+      /* The UI is light-only: keep text dark regardless of the OS colour scheme. */
+      :root { color-scheme: light; }
+      body { background-color: #ffffff; color: #111827; }
     </style>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
     
-    <script>
-      // Check for dark mode preference
-      const savedDarkMode = localStorage.getItem('darkMode');
-      if (savedDarkMode === 'true') {
-        document.documentElement.classList.add('dark-mode');
-        document.body.classList.add('dark-mode');
-        document.body.style.backgroundColor = '#111827';
-        document.body.style.color = '#f9fafb';
-      } else if (savedDarkMode === null && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        document.documentElement.classList.add('dark-mode');
-        document.body.classList.add('dark-mode');
-        document.body.style.backgroundColor = '#111827';
-        document.body.style.color = '#f9fafb';
-      }
-    </script>
   </body>
 </html>

@@ -2,12 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import Footer from "../components/Footer";
 import { Eye, EyeOff, Mail, Lock, User, AlertCircle, UserPlus, CheckCircle, KeyRound } from "lucide-react";
-import emailjs from '@emailjs/browser';
-import { storeOTP, verifyOTP, removeOTP } from "../utils/otpUtils";
 import { BACKEND_URL } from "../utils/apiConfig";
-
-// Initialize EmailJS with your public key
-emailjs.init("e2ywgLyBWrbsCxIw9");
 
 const SignupPage = () => {
   const [name, setName] = useState("");
@@ -19,7 +14,6 @@ const SignupPage = () => {
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [showOtpForm, setShowOtpForm] = useState(false);
-  const [otpSent, setOtpSent] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const navigate = useNavigate();
 
@@ -31,57 +25,19 @@ const SignupPage = () => {
     }
   }, [countdown]);
 
-  // Function to send OTP via email using EmailJS
-  const sendOtpEmail = async (otpCode) => {
-    try {
-      // Log the OTP to the console for debugging
-      console.log(`OTP for ${email}: ${otpCode}`);
-      
-      // Prepare the template parameters with common parameter names
-      const templateParams = {
-        to_name: name,
-        to_email: email,
-        from_name: "SafeStreet App",
-        message: `Your verification code is: ${otpCode}`,
-        subject: "Your Verification Code",
-        otp: otpCode // Add OTP as a separate parameter for template
-      };
-      
-      console.log('Sending email with parameters:', {
-        service_id: 'service_wbi1a36',
-        template_id: 'template_073bu4c',
-        template_params: templateParams
-      });
-      
-      // Send the email using EmailJS
-      const response = await emailjs.send(
-        'service_wbi1a36',    // Your EmailJS service ID
-        'template_073bu4c',   // Your specific OTP template ID
-        templateParams
-      );
-      
-      console.log('Email sent successfully:', response);
-      
-      // Success message for the user
-      setSuccessMessage(`Verification code sent to ${email}. Please check your inbox and spam folder.`);
-      
-      return true;
-    } catch (error) {
-      console.error("Error sending OTP email:", error);
-      
-      // For development/testing, still show the OTP in the UI if email sending fails
-      setSuccessMessage(`Your verification code is:  `);
-
-      // Log detailed error information
-      if (error.status) {
-        console.error(`EmailJS Status: ${error.status}, Text: ${error.text}`);
-      }
-      
-      return true; // Return true to continue the flow even if email fails
-    }
+  // Ask the server to email a verification code. The code is generated, stored (hashed) and checked by the server only.
+  const requestOtp = async () => {
+    const response = await fetch(`${BACKEND_URL}/api/generate-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ name, email, password }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Failed to send the verification code. Please try again.");
+    return data;
   };
 
-  // Request OTP
+  // Step 1: validate the form and send the code
   const handleRequestOtp = async (e) => {
     e.preventDefault();
     setLoading(true);
@@ -95,57 +51,18 @@ const SignupPage = () => {
     }
 
     try {
-      // Log the request for debugging
-      console.log("Requesting OTP from server for:", { name, email });
-      
-      // Request OTP from the server
-      const response = await fetch(`${BACKEND_URL}/api/generate-otp`, {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "Accept": "application/json"
-        },
-        body: JSON.stringify({ name, email, password }),
-      });
-      
-      const data = await response.json();
-      console.log("Server response:", data);
-      
-      if (response.ok) {
-        // Check if email was sent successfully
-        if (data.emailSent) {
-          setSuccessMessage(`Verification code sent to ${email}. Please check your inbox and spam folder.`);
-        } else {
-          // If email sending failed but OTP was generated
-          if (data.otp) {
-            setSuccessMessage(`Email sending failed. Your verification code is: ${data.otp}`);
-          } else {
-            setSuccessMessage("Verification code generated but email sending failed. Please try again.");
-          }
-        }
-        
-        // For development, if OTP is returned in the response, store it locally
-        if (data.otp) {
-          storeOTP(email, name, password, data.otp);
-        }
-        
-        // Show OTP form
-        setShowOtpForm(true);
-        setOtpSent(true);
-        setCountdown(60); // 60 seconds countdown for resend
-      } else {
-        setErrorMessage(data.error || "Failed to generate OTP. Please try again.");
-      }
-      
-      setLoading(false);
+      await requestOtp();
+      setSuccessMessage(`Verification code sent to ${email}. Please check your inbox and spam folder.`);
+      setShowOtpForm(true);
+      setCountdown(60); // seconds before the code can be resent
     } catch (error) {
-      console.error("OTP Request Error:", error);
+      setErrorMessage(error.message || "Error connecting to server. Please try again.");
+    } finally {
       setLoading(false);
-      setErrorMessage("Error connecting to server. Please try again.");
     }
   };
 
-  // Verify OTP and complete signup
+  // Step 2: the server verifies the code and creates the account
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
     setLoading(true);
@@ -153,123 +70,42 @@ const SignupPage = () => {
     setSuccessMessage("");
 
     try {
-      // First try to verify OTP locally (for development fallback)
-      console.log("Verifying OTP locally first:", { email, otp });
-      const localResult = verifyOTP(email, otp);
-      console.log("Local OTP verification result:", localResult);
+      const response = await fetch(`${BACKEND_URL}/api/verify-otp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ email, otp: otp.trim() }),
+      });
+      const data = await response.json().catch(() => ({}));
 
-      if (localResult.valid) {
-        // OTP is valid locally, create the user
-        try {
-          const { name, email, password } = localResult.userData;
-          
-          // Create user in the backend
-          const response = await fetch(`${BACKEND_URL}/api/signup`, {
-            method: "POST",
-            headers: { 
-              "Content-Type": "application/json",
-              "Accept": "application/json"
-            },
-            body: JSON.stringify({ name, email, password }),
-          });
-          
-          console.log("Signup response status:", response.status);
-          
-          const data = await response.json();
-          console.log("Signup response data:", data);
-          
-          if (response.ok) {
-            // Remove the OTP after successful verification
-            removeOTP(email);
-            
-            setSuccessMessage("Signup successful! Redirecting to login...");
-            
-            // Redirect to login page after successful verification
-            setTimeout(() => {
-              navigate("/login");
-            }, 2000);
-          } else {
-            setErrorMessage(data.error || "Signup failed. Please try again.");
-          }
-        } catch (error) {
-          console.error("Signup Error:", error);
-          setErrorMessage("Error creating user. Please try again.");
-        }
+      if (response.ok) {
+        setSuccessMessage("Signup successful! Redirecting to login...");
+        setTimeout(() => navigate("/login"), 2000);
       } else {
-        // If local verification fails, try server verification
-        try {
-          console.log("Trying server OTP verification:", { email, otp });
-          
-          // Verify OTP with the server
-          const verifyResponse = await fetch(`${BACKEND_URL}/api/verify-otp`, {
-            method: "POST",
-            headers: { 
-              "Content-Type": "application/json",
-              "Accept": "application/json"
-            },
-            body: JSON.stringify({ email, otp }),
-          });
-          
-          const verifyData = await verifyResponse.json();
-          console.log("Server OTP verification response:", verifyData);
-          
-          if (verifyResponse.ok) {
-            setSuccessMessage("Signup successful! Redirecting to login...");
-            
-            // Redirect to login page after successful verification
-            setTimeout(() => {
-              navigate("/login");
-            }, 2000);
-          } else {
-            setErrorMessage(verifyData.error || "OTP verification failed. Please try again.");
-          }
-        } catch (serverError) {
-          console.error("Server OTP Verification Error:", serverError);
-          setErrorMessage("Error connecting to server. Please try again.");
-        }
+        setErrorMessage(data.error || "OTP verification failed. Please try again.");
       }
-      
+    } catch {
+      setErrorMessage("Error connecting to server. Please try again.");
+    } finally {
       setLoading(false);
-    } catch (error) {
-      console.error("OTP Verification Error:", error);
-      setLoading(false);
-      setErrorMessage("Error during OTP verification.");
     }
   };
 
-  // Resend OTP
+  // Resend: the server issues a fresh code (the old one stops working)
   const handleResendOtp = async () => {
-    if (countdown > 0) return; // Prevent resend if countdown is active
-    
+    if (countdown > 0) return;
+
     setLoading(true);
     setErrorMessage("");
     setSuccessMessage("");
 
     try {
-      // Log resend attempt for debugging
-      console.log("Resending OTP locally for:", { email, name });
-      
-      // Generate new OTP locally
-      const otp = storeOTP(email, name, password);
-      console.log("New OTP generated:", otp);
-      
-      // Always show the OTP in the UI for testing
-      setSuccessMessage(`Your new verification code is: ${otp}`);
-      
-      try {
-        // Try to send the OTP via email (this will likely fail, but we'll try anyway)
-        await sendOtpEmail(otp);
-      } catch (emailError) {
-        console.error("Email sending failed, but continuing with OTP flow:", emailError);
-        // Email failed, but we've already shown the OTP in the UI
-      }
-      
-      setCountdown(60); // Reset countdown
-      setLoading(false);
+      await requestOtp();
+      setSuccessMessage(`A new verification code was sent to ${email}.`);
+      setCountdown(60);
     } catch (error) {
-      console.error("Resend OTP Error:", error);
+      setErrorMessage(error.message || "Error sending a new code. Please try again.");
+    } finally {
       setLoading(false);
-      setErrorMessage("Error generating new OTP. Please try again.");
     }
   };
 

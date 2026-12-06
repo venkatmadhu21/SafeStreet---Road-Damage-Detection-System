@@ -75,7 +75,7 @@ export default function AboutUs() {
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.8, delay: 0.2 }}
         >
-          <img src="/load.jpg" className="rounded-3xl shadow-2xl object-cover w-full h-full" alt="Road inspection" />
+          <img src="/load.webp" loading="lazy" decoding="async" className="rounded-3xl shadow-2xl object-cover w-full h-full" alt="Road inspection" />
           <div className="absolute top-[-30px] left-[-30px] w-32 h-32 bg-green-200 blur-3xl rounded-full opacity-40"></div>
           <div className="absolute bottom-[-20px] right-[-20px] w-28 h-28 bg-teal-200 blur-2xl rounded-full opacity-60"></div>
         </motion.div>

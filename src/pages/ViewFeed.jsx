@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import Sidebar from "../components/Sidebar";
 import { BACKEND_URL } from "../utils/apiConfig";
+import { getUserId, getUserName } from "../utils/auth";
 
 const ViewFeed = () => {
   const navigate = useNavigate();
@@ -46,8 +47,8 @@ const ViewFeed = () => {
     fetchFeedbacks();
     
     // Get user info from localStorage
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
+    const storedUserId = getUserId();
+    const storedUserName = getUserName();
     
     if (storedUserId) {
       setUserId(storedUserId);

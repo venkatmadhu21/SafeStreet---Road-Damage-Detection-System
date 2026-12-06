@@ -27,6 +27,6 @@ export default defineConfig({
     },
   },
   server: {
-    allowedHosts: ['dry-candies-obey.loca.lt', 'localhost', '127.0.0.1'],
+    allowedHosts: ['localhost', '127.0.0.1'],
   },
 })

@@ -4,6 +4,7 @@ import RoadIssueMap from '../components/RoadIssueMap';
 import { MapPin, Info } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { clearSession, isAdminSession } from "../utils/auth";
+import { getUserId, getUserName } from "../utils/auth";
 
 const MapView = () => {
   const navigate = useNavigate();
@@ -13,8 +14,8 @@ const MapView = () => {
   
   // Get user info from localStorage on component mount
   useEffect(() => {
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
+    const storedUserId = getUserId();
+    const storedUserName = getUserName();
     
     if (storedUserId) {
       setUserId(storedUserId);

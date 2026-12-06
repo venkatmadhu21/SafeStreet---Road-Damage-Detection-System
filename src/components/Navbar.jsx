@@ -67,7 +67,7 @@ const Navbar = () => {
         {/* Logo + Brand Name */}
         <div className="flex items-center space-x-3">
           <div className="h-10 w-10 overflow-hidden flex items-center justify-center">
-            <img src="/lago.png" alt="Inspectify Logo" className="w-full h-full object-contain" />
+            <img src="/lago-192.png" alt="Inspectify Logo" width="48" height="48" decoding="async" className="w-full h-full object-contain" />
           </div>
           <div className="text-green-800 text-2xl font-bold tracking-wide">
             Inspectify

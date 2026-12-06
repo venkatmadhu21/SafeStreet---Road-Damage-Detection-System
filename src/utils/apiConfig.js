@@ -1,7 +1,12 @@
 // API Configuration Utility
 
-// Get the backend URL from environment variables or fallback to local development URL
-export const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+// The backend URL comes only from the environment (VITE_BACKEND_URL) - there is no hardcoded/local fallback.
+// Set it in .env for development and in the Vercel project settings for production.
+const configuredBackend = import.meta.env.VITE_BACKEND_URL;
+if (!configuredBackend) {
+  console.error("VITE_BACKEND_URL is not set: API calls cannot reach the backend. Set it to your deployed backend URL.");
+}
+export const BACKEND_URL = (configuredBackend || "").replace(/\/+$/, "");
 
 // Helper function to create full API URLs
 export const getApiUrl = (endpoint) => {
@@ -10,14 +15,15 @@ export const getApiUrl = (endpoint) => {
   return `${BACKEND_URL}/${cleanEndpoint}`;
 };
 
-// Helper for image URLs
-export const getImageUrl = (imagePath) => {
+// Helper for image URLs. Pass a width (240 / 480 / 800) for list and card views: the server resizes the image once,
+// stores the small version in MongoDB and serves it from there, so lists don't download full-size photos.
+export const getImageUrl = (imagePath, width) => {
   if (!imagePath) return '';
   // If the path already includes the backend URL, return it as is
   if (imagePath.startsWith('http')) return imagePath;
-  // Remove leading slash if present
-  const cleanPath = imagePath.startsWith('/') ? imagePath.substring(1) : imagePath;
-  return `${BACKEND_URL}/${cleanPath}`;
+  // Records saved on Windows may contain backslashes; remove the leading slash if present
+  const cleanPath = imagePath.split('\\').join('/').replace(/^\/+/, '');
+  return `${BACKEND_URL}/${cleanPath}${width ? `?w=${width}` : ''}`;
 };
 
 // Helper for API endpoints

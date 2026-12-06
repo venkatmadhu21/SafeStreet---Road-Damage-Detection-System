@@ -7,7 +7,7 @@ dotenv.config();
 export default async function handler(req, res) {
   try {
     // Get MongoDB connection string from environment variables
-    const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/Inspectify";
+    const MONGO_URI = process.env.MONGO_URI;
     
     // Test MongoDB connection
     await mongoose.connect(MONGO_URI, { useNewUrlParser: true, useUnifiedTopology: true });

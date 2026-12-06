@@ -20,7 +20,17 @@ const decode = (token) => {
   }
 };
 
-export const getToken = () => localStorage.getItem(TOKEN_KEY);
+// Each browser tab pins the login it started with (sessionStorage). localStorage only carries the most recent
+// login to NEW tabs. This lets an admin tab and a user tab stay open side by side in the same browser without
+// one login overwriting the other.
+export const getToken = () => {
+  let token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    token = localStorage.getItem(TOKEN_KEY);
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  }
+  return token;
+};
 
 // Returns { token, userId, name, role, isAdmin } or null when logged out / expired.
 export const getSession = () => {
@@ -42,25 +52,17 @@ export const getSession = () => {
 
 export const isAdminSession = () => !!getSession()?.isAdmin;
 
-// Keep the legacy localStorage keys in sync so existing components keep working.
-const syncLegacyKeys = ({ userId, name, userType }) => {
-  localStorage.setItem("roadVisionUserId", userId);
-  localStorage.setItem("roadVisionUserName", name || "");
-  localStorage.setItem("roadVisionUserType", userType);
-  localStorage.setItem("roadVisionIsAdmin", userType === "admin" ? "true" : "false");
+export const saveSession = (data) => {
+  sessionStorage.setItem(TOKEN_KEY, data.token);
+  localStorage.setItem(TOKEN_KEY, data.token);
 };
 
-export const saveSession = (data) => {
-  localStorage.setItem(TOKEN_KEY, data.token);
-  syncLegacyKeys({
-    userId: data.userId,
-    name: data.name,
-    userType: data.isAdmin || data.userType === "admin" ? "admin" : "user",
-  });
-};
+export const getUserId = () => getSession()?.userId || null;
+export const getUserName = () => getSession()?.name || null;
 
 export const clearSession = () => {
   lastVerified = { token: null, at: 0, result: null };
+  sessionStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(TOKEN_KEY);
   LEGACY_KEYS.forEach((k) => localStorage.removeItem(k));
 };
@@ -92,7 +94,6 @@ export const verifySession = async () => {
       return null;
     }
     const role = data.isAdmin ? "admin" : "user";
-    syncLegacyKeys({ userId: data.userId || session.userId, name: data.name, userType: role });
     const result = { ...session, role, isAdmin: role === "admin", name: data.name || session.name };
     lastVerified = { token: session.token, at: Date.now(), result };
     return result;
@@ -101,13 +102,19 @@ export const verifySession = async () => {
   }
 };
 
+// Transient failures worth retrying (GET only): the host is waking up or briefly overloaded.
+const TRANSIENT = new Set([502, 503, 504]);
+const RETRIES = 2;
+const RETRY_BASE_MS = 700; // waits 0.7s, then 1.4s
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // Attach the token to every request aimed at our backend; drop the session on 401.
 let installed = false;
 export const installAuthInterceptors = () => {
   if (installed) return;
   installed = true;
 
-  const isBackend = (url) => typeof url === "string" && url.startsWith(BACKEND_URL);
+  const isBackend = (url) => !!BACKEND_URL && typeof url === "string" && url.startsWith(BACKEND_URL);
   const onUnauthorized = (url) => {
     if (getToken() && !String(url).includes("/api/login")) {
       clearSession();
@@ -124,7 +131,23 @@ export const installAuthInterceptors = () => {
       if (!headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
       init = { ...init, headers };
     }
-    const res = await originalFetch(input, init);
+    const method = String(init.method || (typeof input !== "string" && input?.method) || "GET").toUpperCase();
+    const retryable = isBackend(url) && method === "GET"; // only safe, repeatable requests are retried
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await originalFetch(input, init);
+      } catch (err) {
+        if (!retryable || attempt >= RETRIES || init.signal?.aborted) throw err;
+        await sleep(RETRY_BASE_MS * 2 ** attempt); // network blip or server waking up: wait, then try again
+        continue;
+      }
+      if (retryable && TRANSIENT.has(res.status) && attempt < RETRIES) {
+        await sleep(RETRY_BASE_MS * 2 ** attempt);
+        continue;
+      }
+      break;
+    }
     if (res.status === 401 && isBackend(url)) onUnauthorized(url);
     return res;
   };
@@ -137,8 +160,16 @@ export const installAuthInterceptors = () => {
   });
   axios.interceptors.response.use(
     (r) => r,
-    (error) => {
-      if (error?.response?.status === 401) onUnauthorized(error.config?.url);
+    async (error) => {
+      const config = error?.config;
+      const status = error?.response?.status;
+      const transient = !error?.response || TRANSIENT.has(status);
+      if (config && String(config.method).toLowerCase() === "get" && transient && !axios.isCancel(error) && (config.__retries || 0) < RETRIES) {
+        config.__retries = (config.__retries || 0) + 1;
+        await sleep(RETRY_BASE_MS * 2 ** (config.__retries - 1));
+        return axios(config);
+      }
+      if (status === 401) onUnauthorized(config?.url);
       return Promise.reject(error);
     }
   );

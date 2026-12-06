@@ -27,9 +27,10 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import Sidebar from "../components/Sidebar";
-import { BACKEND_URL } from "../utils/apiConfig";
+import { BACKEND_URL, getImageUrl } from "../utils/apiConfig";
 import { getToken } from "../utils/auth";
 import { clearSession, isAdminSession } from "../utils/auth";
+import { getUserId, getUserName } from "../utils/auth";
 
 const AuthorityPage = () => {
   const [activeTab, setActiveTab] = useState("Image Uploads");
@@ -61,8 +62,8 @@ const AuthorityPage = () => {
   
   // Get user info from localStorage on component mount
   useEffect(() => {
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
+    const storedUserId = getUserId();
+    const storedUserName = getUserName();
     
     if (storedUserId) {
       setUserId(storedUserId);
@@ -805,7 +806,9 @@ const AuthorityPage = () => {
                           </td>
                           <td className="px-6 py-4">
                             <img
-                              src={`${BACKEND_URL}/${item.imagePath}`}
+                              src={getImageUrl(item.imagePath, 240)}
+                              loading="lazy"
+                              decoding="async"
                               alt="Road"
                               className="w-24 h-16 object-cover rounded-md shadow border cursor-pointer hover:opacity-90 transition"
                               onClick={() => handleViewClick(item)}
@@ -872,7 +875,9 @@ const AuthorityPage = () => {
                   <div key={item._id} className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden hover:shadow-md transition">
                     <div className="relative">
                       <img
-                        src={`${BACKEND_URL}/${item.imagePath}`}
+                        src={getImageUrl(item.imagePath, 480)}
+                        loading="lazy"
+                        decoding="async"
                         alt="Road"
                         className="w-full h-40 object-cover"
                       />

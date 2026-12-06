@@ -85,7 +85,7 @@ SafeStreet is an intelligent road damage detection and management system that le
    Create `.env` file in the root directory:
    ```env
    # Database
-   MONGO_URI=mongodb://localhost:27017/Safestreet
+   MONGO_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/Safestreet?retryWrites=true&w=majority  # MongoDB Atlas (records + images)
    
    # Server
    PORT=5000

@@ -5,7 +5,8 @@ import Sidebar from "../components/Sidebar";
 // Import jsPDF directly - no dynamic imports
 import { jsPDF } from "jspdf";
 import { motion, AnimatePresence } from "framer-motion";
-import { BACKEND_URL } from "../utils/apiConfig";
+import { BACKEND_URL, getImageUrl } from "../utils/apiConfig";
+import { getUserId, getUserName } from "../utils/auth";
 
 const Report = () => {
   const navigate = useNavigate();
@@ -46,8 +47,8 @@ const Report = () => {
   
   // Get user info from localStorage on component mount
   useEffect(() => {
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
+    const storedUserId = getUserId();
+    const storedUserName = getUserName();
     
     if (storedUserId) {
       setUserId(storedUserId);
@@ -1000,8 +1001,11 @@ const Report = () => {
       }
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || 'Failed to submit review');
+        const errorData = await response.json().catch(() => ({}));
+        const reason = errorData.error || errorData.message;
+        if (response.status === 401) throw new Error('Your session has expired. Please log in again.');
+        if (response.status === 403) throw new Error('Only admins can submit reviews.');
+        throw new Error(reason || `Failed to submit review (HTTP ${response.status})`);
       }
 
       const responseData = await response.json();
@@ -1108,12 +1112,15 @@ const Report = () => {
                 <div className="relative overflow-hidden rounded-xl shadow-md group">
                   {entry.imagePath ? (
                     <img 
-                      src={`${BACKEND_URL}/${entry.imagePath}`} 
+                      src={getImageUrl(entry.imagePath, 480)}
+                      loading="lazy"
+                      decoding="async"
                       alt="Road issue" 
                       className="w-full h-56 object-cover transition-transform duration-300 group-hover:scale-105"
                       onError={(e) => {
                         console.error("Error loading image:", entry.imagePath);
-                        e.target.src = "https://via.placeholder.com/400x300?text=Image+Not+Available";
+                        e.target.onerror = null;
+                        e.target.src = "/image-unavailable.svg";
                         e.target.alt = "Image not available";
                       }}
                     />
@@ -1646,13 +1653,15 @@ const Report = () => {
                   >
                     <div className="relative">
                       <img
-                        src={`${BACKEND_URL}/${entry.imagePath}`}
+                        src={getImageUrl(entry.imagePath, 480)}
+                        decoding="async"
                         alt={`Detected road issue ${index + 1}`}
                         className="w-full h-56 object-cover"
                         loading="lazy"
                         onError={(e) => {
                           console.error("Error loading image:", entry.imagePath);
-                          e.target.src = "https://via.placeholder.com/400x300?text=Image+Not+Available";
+                          e.target.onerror = null;
+                        e.target.src = "/image-unavailable.svg";
                           e.target.alt = "Image not available";
                         }}
                       />

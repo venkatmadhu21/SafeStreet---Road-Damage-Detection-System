@@ -23,6 +23,7 @@ import {
 import Sidebar from "../components/Sidebar";                        // Sidebar navigation component
 import { BACKEND_URL } from "../utils/apiConfig";
 import { getToken } from "../utils/auth";
+import { getUserId, getUserName } from "../utils/auth";
 
 /**
  * Upload Component - Handles image upload and AI analysis of road damage
@@ -76,8 +77,8 @@ const Upload = () => {
   const [activeTab, setActiveTab] = useState("Image Uploads");
   
   useEffect(() => {
-    const storedUserId = localStorage.getItem('roadVisionUserId');
-    const storedUserName = localStorage.getItem('roadVisionUserName');
+    const storedUserId = getUserId();
+    const storedUserName = getUserName();
     
     if (storedUserId) {
       setUserId(storedUserId);

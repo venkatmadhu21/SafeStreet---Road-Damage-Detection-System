@@ -16,16 +16,6 @@ body {
   color: white !important;
 }
 
-/* Fix for dark backgrounds */
-.bg-black, .bg-gray-900, .bg-gray-800, .bg-dark {
-  color: white !important;
-}
-
-/* Ensure text is visible on all backgrounds */
-p, h1, h2, h3, h4, h5, h6, span, div, label {
-  color: inherit;
-}
-
 /* Inspectify Loader Styles */
 #root {
   width: 100%;
@@ -51,6 +41,15 @@ p, h1, h2, h3, h4, h5, h6, span, div, label {
   to {
     opacity: 1;
   }
+}
+
+@keyframes routeLoader {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+.route-loader-bar { animation: routeLoader 1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .route-loader-bar { animation: none; }
 }
 
 @keyframes loadingBar {

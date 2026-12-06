@@ -14,7 +14,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
-import { BACKEND_URL } from "../utils/apiConfig";
+import { BACKEND_URL, getImageUrl } from "../utils/apiConfig";
 import { getToken } from "../utils/auth";
 import { clearSession, isAdminSession, getSession } from "../utils/auth";
 
@@ -46,7 +46,7 @@ const Dashboard = () => {
     try {
       // First check locally if this is an admin user by ID prefix or stored value
       const isAdminByPrefix = userId.startsWith('admin_');
-      const storedIsAdmin = localStorage.getItem('roadVisionIsAdmin') === 'true';
+      const storedIsAdmin = isAdminSession();
       
       // If it's an admin by prefix or stored value, don't continue with verification in user dashboard
       if (isAdminByPrefix || storedIsAdmin) {
@@ -374,10 +374,6 @@ const Dashboard = () => {
       const validatedPrev = prev.map(n => validateNotification(n));
       const updatedNotifications = [newNotification, ...validatedPrev];
       
-      // Save to localStorage
-      if (userId) {
-        localStorage.setItem(`roadVisionNotifications_${userId}`, JSON.stringify(updatedNotifications));
-      }
       return updatedNotifications;
     });
     
@@ -387,62 +383,25 @@ const Dashboard = () => {
     setTimeout(() => setShowNotification(false), 5000);
   };
   
-  // Load notifications from localStorage
+  // Notifications are stored in MongoDB (derived from the user's reviewed reports), so they are the same on every
+  // device and are not lost when the user was offline while an admin reviewed a report.
   useEffect(() => {
-    if (userId) {
-      try {
-        const storedNotifications = localStorage.getItem(`roadVisionNotifications_${userId}`);
-        if (storedNotifications) {
-          const parsedNotifications = JSON.parse(storedNotifications);
-          // Validate all notifications
-          const validatedNotifications = parsedNotifications.map(n => validateNotification(n));
-          setNotifications(validatedNotifications);
-          console.log("Loaded notifications from localStorage:", validatedNotifications);
-        }
-      } catch (error) {
-        console.error("Error loading notifications from localStorage:", error);
-        // If there's an error, clear the notifications in localStorage
-        localStorage.removeItem(`roadVisionNotifications_${userId}`);
-      }
-    }
+    if (!userId) return undefined;
+    let alive = true;
+    axios
+      .get(`${BACKEND_URL}/api/notifications`)
+      .then((res) => {
+        if (alive && Array.isArray(res.data)) setNotifications(res.data.map((n) => validateNotification(n)));
+      })
+      .catch((err) => console.error("Failed to load notifications:", err));
+    return () => {
+      alive = false;
+    };
   }, [userId]);
 
-  // WebSocket connection is now handled by Socket.IO in the effect below
-  // This comment is kept to maintain code structure
-  
-  // Load saved notifications from localStorage on component mount - user specific
+  // Update road statistics whenever the notifications change - user specific
   useEffect(() => {
     if (userId) {
-      const savedNotifications = localStorage.getItem(`roadVisionNotifications_${userId}`);
-      if (savedNotifications) {
-        try {
-          const parsedNotifications = JSON.parse(savedNotifications);
-          setNotifications(parsedNotifications);
-          
-          // Keep empty notifications array as is - no need to create demo data
-          // This ensures new users start with zero notifications
-        } catch (error) {
-          console.error('Error parsing saved notifications:', error);
-          // Create fallback notifications
-          const fallbackNotifications = [];
-          setNotifications(fallbackNotifications);
-          localStorage.setItem(`roadVisionNotifications_${userId}`, JSON.stringify(fallbackNotifications));
-        }
-      } else {
-        // If no notifications exist yet, initialize with an empty array
-        const emptyNotifications = [];
-        setNotifications(emptyNotifications);
-        localStorage.setItem(`roadVisionNotifications_${userId}`, JSON.stringify(emptyNotifications));
-      }
-    }
-  }, [userId]);
-
-  // Save notifications to localStorage whenever they change and update road statistics - user specific
-  useEffect(() => {
-    if (userId) {
-      // Always save notifications to localStorage, even if empty
-      localStorage.setItem(`roadVisionNotifications_${userId}`, JSON.stringify(notifications));
-      
       // Only update statistics if we have notifications and haven't already fetched from API
       if (notifications.length > 0 && !statsLoading) {
         // Calculate road statistics from notifications
@@ -701,7 +660,7 @@ const Dashboard = () => {
         console.log(`Processing direct notification for ${isAdmin ? 'admin' : 'user'}: ${userId}`);
         
         const newNotification = {
-          id: Date.now(),
+          id: String(data.imageId || Date.now()),
           type: 'review',
           title: isAdmin ? 'Admin: Image Review Update' : 'Your Image Review Update',
           message: data.message,
@@ -723,7 +682,7 @@ const Dashboard = () => {
         };
         
         console.log("Adding new notification from direct event:", newNotification);
-        setNotifications(prev => [newNotification, ...prev]);
+        setNotifications(prev => [newNotification, ...prev.filter(n => n.id !== newNotification.id)]);
         
         // Force showing the notification
         console.log("Setting showNotification to true");
@@ -749,7 +708,7 @@ const Dashboard = () => {
         console.log(`Processing broadcast notification for user ${userId}`);
         
         const newNotification = {
-          id: Date.now(),
+          id: String(data.imageId || Date.now()),
           type: 'review',
           title: 'Your Image Review Update',
           message: data.message,
@@ -771,7 +730,7 @@ const Dashboard = () => {
         };
         
         console.log("Adding new notification from broadcast:", newNotification);
-        setNotifications(prev => [newNotification, ...prev]);
+        setNotifications(prev => [newNotification, ...prev.filter(n => n.id !== newNotification.id)]);
         
         // Force showing the notification
         console.log("Setting showNotification to true");
@@ -864,6 +823,9 @@ const Dashboard = () => {
 
   // Mark notification as read
   const markAsRead = (notificationId) => {
+    if (/^[0-9a-f]{24}$/i.test(String(notificationId))) {
+      axios.post(`${BACKEND_URL}/api/notifications/read`, { id: notificationId }).catch(() => {});
+    }
     setNotifications(prev => 
       prev.map(notification => 
         notification.id === notificationId 
@@ -876,9 +838,7 @@ const Dashboard = () => {
   // Clear all notifications - user specific
   const clearAllNotifications = () => {
     setNotifications([]);
-    if (userId) {
-      localStorage.removeItem(`roadVisionNotifications_${userId}`);
-    }
+    axios.post(`${BACKEND_URL}/api/notifications/clear`).catch((err) => console.error("Failed to clear notifications:", err));
     setShowNotificationHistory(false);
   };
 
@@ -985,7 +945,7 @@ const Dashboard = () => {
           {latestNotification.imagePath && (
             <div className="mt-4">
               <img 
-                src={`${BACKEND_URL}/${latestNotification.imagePath}`} 
+                src={getImageUrl(latestNotification.imagePath, 480)} 
                 alt="Reviewed road" 
                 className="w-full h-40 object-cover rounded-lg shadow-sm"
               />
@@ -1907,7 +1867,7 @@ const Dashboard = () => {
               savedImages.map((item, index) => (
                 <div key={index} className="border rounded-lg overflow-hidden shadow-md bg-white hover:shadow-lg transition-shadow duration-300">
                   <img 
-                    src={`${BACKEND_URL}/${item.imagePath}`} 
+                    src={getImageUrl(item.imagePath, 480)} 
                     alt={`Upload ${index}`} 
                     className="w-full h-48 object-cover"
                   />
@@ -1975,7 +1935,7 @@ const Dashboard = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {savedImages.map((item, index) => (
                 <div key={index} className="border rounded-lg p-4 shadow-sm bg-gray-50">
-                  <img src={`${BACKEND_URL}/uploads/${item.image}`} alt={`Saved ${index}`} className="w-full h-48 object-cover rounded-lg mb-3" />
+                  <img src={getImageUrl(`uploads/${item.image}`, 480)} alt={`Saved ${index}`} className="w-full h-48 object-cover rounded-lg mb-3" />
                   <p><strong>Prediction:</strong> {item.prediction}</p>
                   <p><strong>Location:</strong> {item.address}</p>
                   <p><strong>Time:</strong> {new Date(item.timestamp).toLocaleString()}</p>

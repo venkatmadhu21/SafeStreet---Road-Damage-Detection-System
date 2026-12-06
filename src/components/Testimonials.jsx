@@ -172,6 +172,10 @@ const Testimonials = () => {
                     className="w-14 h-14 rounded-full object-cover border-2 border-green-100 shadow-sm"
                     src={t.image}
                     alt={t.name}
+                    loading="lazy"
+                    decoding="async"
+                    width="56"
+                    height="56"
                     onError={(e) => {
                       e.target.onerror = null;
                       e.target.src = fallbackAvatar;

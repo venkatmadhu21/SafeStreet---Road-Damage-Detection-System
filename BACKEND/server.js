@@ -6,12 +6,15 @@ import bcrypt from "bcrypt";                  // Imports bcrypt for password has
 import dotenv from "dotenv";                  // Imports dotenv for loading environment variables
 import multer from "multer";                  // Imports multer for handling file uploads
 import { spawn } from "child_process";        // Imports spawn from child_process to run Python scripts
-import fs from "fs";                          // Imports file system module for file operations
+import fs from "fs";
+import os from "os";                          // Imports file system module for file operations
 import path from "path";                      // Imports path module for handling file paths
 import { fileURLToPath } from "url";          // Needed to derive __dirname in ES modules
 import { Server } from "socket.io";           // Imports Socket.IO server for real-time communication
 import http from "http";                      // Imports HTTP module to create the server
 import nodemailer from "nodemailer";
+import compression from "compression";       // gzip API responses (smaller, faster over the network)
+import sharp from "sharp";                    // image thumbnails
 import jwt from "jsonwebtoken";               // JSON Web Tokens for stateless authentication
 import crypto from "crypto";
 import { EventEmitter } from "events";          // Imports nodemailer for sending emails
@@ -20,7 +23,11 @@ dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.
 
 // Configuration Setup - Server and database settings
 const PORT = process.env.PORT || 5000;        // Sets server port from environment or defaults to 5000
-const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/Inspectify"; // Sets MongoDB connection string
+const MONGO_URI = process.env.MONGO_URI; // MongoDB Atlas connection string (required, no local fallback)
+if (!MONGO_URI) {
+  console.error("FATAL: MONGO_URI is not set. Point it at your MongoDB Atlas cluster (see BACKEND/.env.example).");
+  process.exit(1);
+}
 const __dirname = path.dirname(fileURLToPath(import.meta.url)); // Directory of this file (independent of the cwd)
 const PYTHON_BIN = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3'); // Python interpreter
 
@@ -174,11 +181,10 @@ const rateLimit = (max, windowMs) => (req, res, next) => {
 };
 setInterval(() => { const now = Date.now(); for (const [k, b] of rateBuckets) if (now > b.reset) rateBuckets.delete(k); }, 10 * 60 * 1000).unref();
 
-// Define storage directories based on environment
 const isProduction = process.env.NODE_ENV === 'production'; // Checks if running in production
-const STORAGE_DIR = process.env.STORAGE_DIR || (isProduction ? '/tmp' : __dirname); // set STORAGE_DIR to a persistent volume (e.g. /data) in production      // Uses /tmp in production, local directory in development
-const UPLOADS_DIR = path.join(STORAGE_DIR, isProduction ? 'uploads' : 'uploads'); // Path for uploaded images
-const FINAL_DIR = path.join(STORAGE_DIR, isProduction ? 'final' : 'final');       // Path for processed images
+// Nothing persistent is written to disk. Images live in MongoDB (GridFS); the OS temp dir is only scratch space for
+// the model scripts, which need a file path, and every temp file is deleted right after use.
+const TEMP_DIR = os.tmpdir();
 
 // Server Setup - Create Express and HTTP server instances
 const app = express();                        // Creates Express application
@@ -215,10 +221,9 @@ app.use(cors({
 }));
 
 // Request body parsing and static file serving
+app.use(compression());                       // JSON/HTML/CSS responses are gzipped; images are already compressed and skipped
 app.use(express.json({ limit: '50mb' }));     // Parses JSON bodies with 50MB limit for large images
 app.use(express.urlencoded({ limit: '50mb', extended: true })); // Parses URL-encoded bodies
-app.use("/uploads", express.static(UPLOADS_DIR)); // Serves uploaded files statically
-app.use("/final", express.static(FINAL_DIR));     // Serves processed files statically
 
 // Basic Routes - Simple endpoints for monitoring and testing
 
@@ -237,20 +242,6 @@ app.get('/socket-test', (req, res) => {       // Endpoint to serve a Socket.IO t
   res.sendFile(path.join(__dirname, 'socket_test.html')); // Sends the HTML file
 });
 
-// Directory Setup - Create necessary directories for file storage
-
-// Create necessary directories
-[UPLOADS_DIR, FINAL_DIR].forEach((dir) => {   // Loops through required directories
-  if (!fs.existsSync(dir)) {                  // Checks if directory exists
-    try {
-      fs.mkdirSync(dir, { recursive: true }); // Creates directory and parent directories
-      console.log(`Created directory: ${dir}`);
-    } catch (err) {
-      console.warn(`Warning: Could not create directory ${dir}:`, err.message);
-    }
-  }
-});
-
 // Database Connection - Connect to MongoDB and set up indexes
 
 mongoose
@@ -258,6 +249,15 @@ mongoose
   .then(() => {
     console.log("✅ MongoDB connected");
     
+    // Indexes for the queries the app runs most (idempotent; safe to run on every start)
+    const sdb = mongoose.connection.useDb("Safestreet");
+    Promise.all([
+      sdb.collection("roadloc").createIndexes([{ key: { userId: 1, timestamp: -1 } }, { key: { reviewed: 1, reviewStatus: 1 } }, { key: { timestamp: -1 } }]),
+      sdb.collection("final_img").createIndexes([{ key: { userId: 1, timestamp: -1 } }, { key: { timestamp: -1 } }]),
+      sdb.collection("login").createIndexes([{ key: { email: 1 } }]),
+    ]).then(() => console.log("✅ Database indexes ensured"))
+      .catch((err) => console.error("❌ Error creating indexes:", err.message));
+
     // Create geospatial index on FinalImage collection after connection
     mongoose.connection.useDb("Safestreet").collection("final_img").createIndex(
       { "location": "2dsphere" },             // Creates a geospatial index for location queries
@@ -273,6 +273,85 @@ mongoose
 // Database References - Get references to database and collections
 const db = mongoose.connection.useDb("Safestreet"); // Uses the Safestreet database
 const loginCollection = db.collection("login");     // References the login collection
+
+// ---- Image storage: GridFS in MongoDB Atlas (same database as the records) ----
+// Records keep a relative path such as "uploads/photo_2026....jpg"; the bytes live in the "images" GridFS bucket under
+// that exact name and are served back by the /uploads/:name and /final/:name routes below.
+const imageKey = (p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
+const getBucket = () => new mongoose.mongo.GridFSBucket(db.db, { bucketName: 'images' });
+
+const putImage = async (relPath, buffer, contentType = 'image/jpeg') => {
+  const key = imageKey(relPath);
+  const bucket = getBucket();
+  for (const old of await bucket.find({ filename: key }).toArray()) await bucket.delete(old._id).catch(() => {});
+  await new Promise((resolve, reject) => {
+    const up = bucket.openUploadStream(key, { contentType, metadata: { uploadedAt: new Date() } });
+    up.on('error', reject).on('finish', resolve);
+    up.end(buffer);
+  });
+  return key;
+};
+
+const THUMB_WIDTHS = [240, 480, 800]; // allowed ?w= sizes (a fixed set keeps the cache small and stops abuse)
+const variantKey = (key, w) => `${key}@w${w}`;
+
+const deleteImage = async (relPath) => {
+  if (!relPath) return;
+  const key = imageKey(relPath);
+  const bucket = getBucket();
+  const names = [key, ...THUMB_WIDTHS.map((w) => variantKey(key, w))];
+  for (const f of await bucket.find({ filename: { $in: names } }).toArray()) await bucket.delete(f._id).catch(() => {});
+};
+
+const sendStored = (res, bucket, file, name) => {
+  res.set({
+    'Content-Type': file.contentType || 'image/jpeg',
+    'Content-Length': String(file.length),
+    'Cache-Control': 'public, max-age=31536000, immutable', // names include a timestamp, so they never change
+  });
+  bucket.openDownloadStreamByName(name).on('error', () => res.destroy()).pipe(res);
+};
+
+// GET /uploads/<name>[?w=240|480|800]  and  /final/<name>
+// With ?w the image is resized once (sharp), stored back in MongoDB and served from there afterwards, so list views
+// download ~20 KB thumbnails instead of full-size photos.
+app.get(['/uploads/:name', '/final/:name'], async (req, res) => {
+  try {
+    const key = imageKey(`${req.path.split('/')[1]}/${req.params.name}`);
+    const bucket = getBucket();
+    const wanted = parseInt(req.query.w, 10);
+    const width = wanted ? THUMB_WIDTHS.find((w) => w >= wanted) || THUMB_WIDTHS[THUMB_WIDTHS.length - 1] : null;
+
+    if (width) {
+      const vKey = variantKey(key, width);
+      const [cached] = await bucket.find({ filename: vKey }).limit(1).toArray();
+      if (cached) return sendStored(res, bucket, cached, vKey);
+    }
+
+    const [file] = await bucket.find({ filename: key }).limit(1).toArray();
+    if (!file) return res.status(404).json({ error: 'Image not found' });
+    if (!width) return sendStored(res, bucket, file, key);
+
+    try {
+      const chunks = [];
+      for await (const chunk of bucket.openDownloadStreamByName(key)) chunks.push(chunk);
+      const thumb = await sharp(Buffer.concat(chunks))
+        .rotate()
+        .resize({ width, withoutEnlargement: true })
+        .jpeg({ quality: 72, mozjpeg: true })
+        .toBuffer();
+      putImage(variantKey(key, width), thumb, 'image/jpeg').catch(() => {}); // cache it; don't make the user wait
+      res.set({ 'Content-Type': 'image/jpeg', 'Content-Length': String(thumb.length), 'Cache-Control': 'public, max-age=31536000, immutable' });
+      return res.end(thumb);
+    } catch (err) {
+      console.warn('Thumbnail failed, serving original:', err.message);
+      return sendStored(res, bucket, file, key);
+    }
+  } catch (err) {
+    console.error('Image fetch error:', err.message);
+    res.status(500).json({ error: 'Could not load image' });
+  }
+});
 
 // Database Schema Definitions - Define data models for the application
 
@@ -310,6 +389,9 @@ const roadEntrySchema = new mongoose.Schema({
   reviewDate: { type: Date },                 // Date of review
   userId: { type: String, required: true },   // User who uploaded the image
   reviewerId: { type: String },               // User who reviewed the entry
+  imageData: { type: String, select: false },               // legacy base64 copy of the photo (images live in GridFS now); never load it
+  notificationRead: { type: Boolean, default: false },      // user has opened the review notification
+  notificationCleared: { type: Boolean, default: false },   // user dismissed the review notification
 });
 
 // Add a pre-save hook to ensure damageType is always an array
@@ -527,7 +609,7 @@ app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { 
     if (!req.file) return res.status(400).json({ error: "No image file received!" }); // Validates file
 
     const timestamp = getFormattedTimestamp();
-    const tempImagePath = path.join(STORAGE_DIR, `temp_${timestamp}.jpg`); // Creates temporary file path
+    const tempImagePath = path.join(TEMP_DIR, `temp_${timestamp}_${crypto.randomBytes(4).toString("hex")}.jpg`); // scratch file for the model
     
     try {
       fs.writeFileSync(tempImagePath, req.file.buffer); // Writes uploaded file to disk
@@ -592,12 +674,10 @@ app.post("/predict", requireAuth, upload.single("image"), async (req, res) => { 
       if (result.toLowerCase() === "road") {
         const originalName = safeBaseName(req.file.originalname);
         const filename = `${originalName.split(".")[0]}_${timestamp}.jpg`;
-        savedImagePath = path.join("uploads", filename);
-        const fullSavedPath = path.join(UPLOADS_DIR, filename);
-        
+        savedImagePath = `uploads/${filename}`;
+
         try {
-          fs.writeFileSync(fullSavedPath, req.file.buffer);
-          console.log(`Image saved to: ${fullSavedPath}`);
+          await putImage(savedImagePath, req.file.buffer, req.file.mimetype || 'image/jpeg'); // stored in MongoDB Atlas
         } catch (err) {
           console.error(`Error saving image: ${err.message}`);
           return res.status(500).json({ error: "Failed to save image" });
@@ -676,56 +756,27 @@ app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res
     // Process image with maximum efficiency
     const timestamp = getFormattedTimestamp();
     const originalName = safeBaseName(req.file.originalname);
-    const finalFilename = `analyze_${originalName}_${timestamp}.jpg`;
-    const finalImagePath = path.join("uploads", finalFilename);
+    // Scratch copy for the model; deleted as soon as the analysis finishes. Only /predict persists images (to MongoDB).
+    const scratchPath = path.join(TEMP_DIR, `analyze_${timestamp}_${crypto.randomBytes(4).toString("hex")}_${originalName}.jpg`);
+    const cleanupScratch = () => fs.promises.unlink(scratchPath).catch(() => {});
 
-    // Original method
-    console.log("Using original detection method");
-    
-    // Original method as fallback
     function useOriginalMethod() {
-      // Optimize image before saving to reduce processing time
-      try {
-        const sharp = require('sharp');
-        // Process image with sharp for faster I/O and optimized size
-        sharp(req.file.buffer)
-          .resize(800, 800, { fit: 'inside' }) // Resize large images for faster processing
-          .jpeg({ quality: 80, progressive: true })  // Reduced quality for faster processing
-          .toFile(path.join(STORAGE_DIR, finalImagePath))
-          .then(() => {
-            // Continue with Python process after image is saved
-            runPythonProcess();
-          })
-          .catch(err => {
-            // Fall back to standard file writing if sharp fails
-            fs.promises.writeFile(path.join(STORAGE_DIR, finalImagePath), req.file.buffer)
-              .then(runPythonProcess)
-              .catch(err => {
-                if (!responseSent) {
-                  res.status(500).json({ error: "Failed to save image" });
-                  responseSent = true;
-                }
-              });
-          });
-      } catch (e) {
-        // Fall back to standard file writing if sharp is not available
-        fs.promises.writeFile(path.join(STORAGE_DIR, finalImagePath), req.file.buffer)
-          .then(runPythonProcess)
-          .catch(err => {
-            if (!responseSent) {
-              res.status(500).json({ error: "Failed to save image" });
-              responseSent = true;
-            }
-          });
-      }
+      fs.promises.writeFile(scratchPath, req.file.buffer)
+        .then(runPythonProcess)
+        .catch(() => {
+          if (!responseSent) {
+            res.status(500).json({ error: "Failed to process image" });
+            responseSent = true;
+          }
+        });
     }
-    
+
     // Function to run the Python process
     function runPythonProcess() {
       // Use the original detection script with optimizations
       // Persistent worker: YOLO + ViT stay loaded between requests
       const pythonProcess = runDetect(
-        path.join(STORAGE_DIR, finalImagePath), // absolute: independent of the server's cwd and /tmp storage in production
+        scratchPath,
         req.body.latitude,
         req.body.longitude
       );
@@ -759,6 +810,7 @@ app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res
 
       pythonProcess.on("close", (code) => {
         clearTimeout(timeout);
+        cleanupScratch();
         console.timeEnd("analyze-damage");
         
         // Don't send response if already sent
@@ -819,7 +871,7 @@ app.post("/analyze-damage", requireAuth, upload.single("image"), async (req, res
     }
   } catch (error) {
     console.error("Analyze Damage Error:", error);
-    if (!responseSent) {
+    if (!res.headersSent) {
       res.status(500).json({ error: "Server error" });
     }
   }
@@ -866,28 +918,9 @@ app.post("/save-canvas", requireAuth, async (req, res) => {
         
         // Create a unique filename with userId for better tracking
         const timestamp = getFormattedTimestamp();
-        const filename = `bbox_${userId}_${timestamp}.jpg`;
-        boundingBoxImagePath = path.join("final", filename);
-        
-        // Ensure the directory exists
-        const dirPath = path.join(STORAGE_DIR, "final");
-        if (!fs.existsSync(dirPath)) {
-          fs.mkdirSync(dirPath, { recursive: true });
-        }
-        
-        // Try to optimize the image with sharp if available
-        try {
-          const sharp = require('sharp');
-          await sharp(buffer)
-            .jpeg({ quality: 80, progressive: true })
-            .toFile(path.join(STORAGE_DIR, boundingBoxImagePath));
-          console.log(`Optimized bounding box image saved to ${boundingBoxImagePath}`);
-        } catch (sharpError) {
-          // If sharp fails or is not available, fall back to direct file writing
-          console.warn("Sharp optimization failed, using direct file write:", sharpError.message);
-          fs.writeFileSync(path.join(STORAGE_DIR, boundingBoxImagePath), buffer);
-          console.log(`Bounding box image saved to ${boundingBoxImagePath} (unoptimized)`);
-        }
+        const filename = `bbox_${safeBaseName(String(userId))}_${timestamp}.jpg`;
+        boundingBoxImagePath = `final/${filename}`;
+        await putImage(boundingBoxImagePath, buffer, 'image/jpeg'); // stored in MongoDB Atlas
       } catch (error) {
         console.error("Error saving bounding box image:", error);
         // Continue even if saving the image fails
@@ -1178,32 +1211,27 @@ app.post("/api/user-notification", requireAdmin, async (req, res) => {
   }
 });
 
-// Store OTP codes with expiration
-const otpStore = new Map();
-
-// Debug function to log the current state of the OTP store
-const logOtpStore = () => {
-  console.log("\n--- Current OTP Store ---");
-  if (otpStore.size === 0) {
-    console.log("OTP Store is empty");
-  } else {
-    for (const [email, data] of otpStore.entries()) {
-      const expiresIn = Math.round((data.expires - Date.now()) / 1000);
-      console.log(`Email: ${email}, OTP: ${data.otp}, Expires in: ${expiresIn}s`);
-    }
-  }
-  console.log("------------------------\n");
-};
-
-// Generate a random 6-digit OTP
-const generateOTP = () => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-};
+// OTP codes live in MongoDB Atlas (hashed, auto-expire), so they survive restarts and work across instances.
+const OtpCode = db.model(
+  "OtpCode",
+  new mongoose.Schema({
+    email: { type: String, required: true, unique: true },
+    otpHash: { type: String, required: true },
+    name: String,
+    passwordHash: String,                      // the password is hashed before it is stored
+    attempts: { type: Number, default: 0 },
+    expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }, // TTL: Mongo deletes expired codes
+  }),
+  "otp_codes"
+);
+const hashOtp = (email, otp) => crypto.createHash("sha256").update(`${String(email).toLowerCase()}:${otp}`).digest("hex");
+const generateOTP = () => crypto.randomInt(100000, 1000000).toString(); // cryptographically secure 6 digits
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
 
 // --- /api/generate-otp ---
 app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   try {
-    console.log("Received generate-otp request:", req.body);
     
     const { email, name, password } = req.body;
     
@@ -1222,17 +1250,20 @@ app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) =>
     // Generate a new OTP
     const otp = generateOTP();
     
-    // Store OTP with 10-minute expiration
-    otpStore.set(email, {
-      otp,
-      name,
-      password, // Store password for later use in verification
-      expires: Date.now() + 10 * 60 * 1000, // 10 minutes
-    });
-    
-    console.log(`Generated OTP for ${email}: ${otp}`);
-    logOtpStore(); // Log the current state of the OTP store
-    
+    // Store a hash of the OTP (never the code itself) in MongoDB, valid for 10 minutes
+    await OtpCode.findOneAndUpdate(
+      { email },
+      {
+        email,
+        otpHash: hashOtp(email, otp),
+        name,
+        passwordHash: password ? await bcrypt.hash(password, 10) : undefined,
+        attempts: 0,
+        expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
     // Send OTP via email
     try {
       console.log("Attempting to send OTP email to:", email);
@@ -1321,8 +1352,8 @@ app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) =>
         emailSent: true
       };
       
-      // For development, also return the OTP in the response
-      if (process.env.NODE_ENV !== 'production') {
+      // Local testing only: DEV_RETURN_OTP=true echoes the code. Never enabled in production.
+      if (process.env.DEV_RETURN_OTP === 'true' && !isProduction) {
         response.otp = otp;
       }
       
@@ -1331,15 +1362,9 @@ app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) =>
     } catch (emailError) {
       console.error("Error sending OTP email:", emailError);
       
-      // If email sending fails, still return the OTP for development
-      const response = { 
-        message: "Failed to send OTP email, but OTP generated successfully",
-        emailSent: false,
-        otp: otp // In production, handle this differently
-      };
-      
-      console.log("Sending response with email failure:", response);
-      res.status(200).json(response);
+      // The code was not delivered, so it is useless: remove it and tell the user to retry. Never reveal the code.
+      await OtpCode.deleteOne({ email }).catch(() => {});
+      return res.status(502).json({ error: "We could not send the verification email. Please try again in a moment." });
     }
   } catch (error) {
     console.error("OTP generation error:", error);
@@ -1350,7 +1375,6 @@ app.post("/api/generate-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) =>
 // --- /api/verify-otp ---
 app.post("/api/verify-otp", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
   try {
-    console.log("Received OTP verification request:", req.body);
     
     const { email, otp, password } = req.body;
     
@@ -1359,57 +1383,51 @@ app.post("/api/verify-otp", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
       return res.status(400).json({ error: "Email and OTP are required" });
     }
     
-    // Check if OTP exists and is valid
-    const otpData = otpStore.get(email);
-    console.log(`OTP data for ${email}:`, otpData);
-    logOtpStore(); // Log the current state of the OTP store
-    
+    const otpData = await OtpCode.findOne({ email });
+
     if (!otpData) {
-      console.log(`No OTP found for email: ${email}`);
       return res.status(400).json({ error: "No OTP found for this email. Please request a new one." });
     }
-    
-    if (Date.now() > otpData.expires) {
-      // Remove expired OTP
-      console.log(`OTP for ${email} has expired`);
-      otpStore.delete(email);
+
+    if (Date.now() > otpData.expiresAt.getTime()) {
+      await OtpCode.deleteOne({ email });
       return res.status(400).json({ error: "OTP has expired. Please request a new one." });
     }
-    
-    if (otpData.otp !== otp) {
-      console.log(`Invalid OTP for ${email}. Expected: ${otpData.otp}, Received: ${otp}`);
+
+    if (otpData.attempts >= OTP_MAX_ATTEMPTS) {
+      await OtpCode.deleteOne({ email });
+      return res.status(400).json({ error: "Too many incorrect attempts. Please request a new code." });
+    }
+
+    const expected = Buffer.from(otpData.otpHash, "hex");
+    const given = Buffer.from(hashOtp(email, String(otp).trim()), "hex");
+    if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+      await OtpCode.updateOne({ email }, { $inc: { attempts: 1 } });
       return res.status(400).json({ error: "Invalid OTP. Please try again." });
     }
-    
-    console.log(`OTP verified successfully for ${email}`);
-    
-    // Use the password from the request or from the stored OTP data
-    const passwordToHash = password || otpData.password;
-    
-    if (!passwordToHash) {
-      console.log(`No password provided for ${email}`);
+
+    // Someone may have registered this email while the code was pending
+    if (await loginCollection.findOne({ email })) {
+      await OtpCode.deleteOne({ email });
+      return res.status(400).json({ error: "User already exists!" });
+    }
+
+    const hashedPassword = password ? await bcrypt.hash(password, 10) : otpData.passwordHash;
+    if (!hashedPassword) {
       return res.status(400).json({ error: "Password is required for signup" });
     }
-    
-    // OTP is valid, create the user
-    const hashedPassword = await bcrypt.hash(passwordToHash, 10);
-    
-    const newUser = await loginCollection.insertOne({ 
-      name: otpData.name, 
-      email, 
+
+    const newUser = await loginCollection.insertOne({
+      name: otpData.name,
+      email,
       password: hashedPassword,
       isAdmin: false,
       createdAt: new Date(),
       verified: true
     });
-    
-    console.log(`User created with ID: ${newUser.insertedId}`);
-    
-    // Remove the OTP after successful verification
-    otpStore.delete(email);
-    console.log(`OTP for ${email} removed after successful verification`);
-    logOtpStore(); // Log the current state of the OTP store
-    
+
+    await OtpCode.deleteOne({ email }); // single use
+
     const response = { 
       message: "Signup successful!",
       userId: newUser.insertedId.toString()
@@ -1422,103 +1440,6 @@ app.post("/api/verify-otp", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
   }
 });
 
-// --- /api/signup --- (Direct signup endpoint without OTP)
-app.post("/api/signup", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
-  try {
-    console.log("Received signup request:", req.body);
-    
-    const { name, email, password } = req.body;
-    
-    // Validate required fields
-    if (!name || !email || !password) {
-      console.log("Missing required fields");
-      return res.status(400).json({ error: "All fields are required" });
-    }
-
-    // Check if user already exists
-    const existingUser = await loginCollection.findOne({ email });
-    if (existingUser) {
-      console.log(`User with email ${email} already exists`);
-      return res.status(400).json({ error: "User already exists!" });
-    }
-    
-    // Hash the password
-    const hashedPassword = await bcrypt.hash(password, 10);
-    
-    // Create the user
-    const newUser = await loginCollection.insertOne({ 
-      name, 
-      email, 
-      password: hashedPassword,
-      isAdmin: false,
-      createdAt: new Date(),
-      verified: true
-    });
-    
-    console.log(`User created with ID: ${newUser.insertedId}`);
-    
-    const response = { 
-      message: "Signup successful!",
-      userId: newUser.insertedId.toString()
-    };
-    
-    console.log("Sending response:", response);
-    res.status(201).json(response);
-  } catch (error) {
-    console.error("Signup error:", error);
-    res.status(500).json({ error: "Server error during signup" });
-  }
-});
-
-// --- /api/signup-with-otp --- (OTP-based signup)
-app.post("/api/signup-with-otp", rateLimit(10, 15 * 60 * 1000), async (req, res) => {
-  try {
-    console.log("Received signup-with-otp request:", req.body);
-    
-    const { name, email, password } = req.body;
-    
-    // Validate required fields
-    if (!name || !email || !password) {
-      console.log("Missing required fields");
-      return res.status(400).json({ error: "All fields are required" });
-    }
-
-    // Check if user already exists
-    const existingUser = await loginCollection.findOne({ email });
-    if (existingUser) {
-      console.log(`User with email ${email} already exists`);
-      return res.status(400).json({ error: "User already exists!" });
-    }
-    
-    // Generate OTP
-    const otp = generateOTP();
-    
-    // Store OTP with 10-minute expiration
-    otpStore.set(email, {
-      otp,
-      name,
-      password, // Store password for later use in verification
-      expires: Date.now() + 10 * 60 * 1000, // 10 minutes
-    });
-    
-    console.log(`Generated OTP for ${email}: ${otp}`);
-    logOtpStore(); // Log the current state of the OTP store
-    
-    // In a real application, you would send this via email
-    // For this demo, we'll just return it in the response (not secure for production)
-    const response = { 
-      message: "OTP sent to your email",
-      otp: otp // In production, remove this and only send via email
-    };
-    
-    console.log("Sending response:", response);
-    res.status(200).json(response);
-  } catch (error) {
-    console.error("OTP generation error:", error);
-    res.status(500).json({ error: "Server error during OTP generation" });
-  }
-});
- 
 // --- /api/login ---
 app.post("/api/login", rateLimit(20, 15 * 60 * 1000), async (req, res) => {
   try {
@@ -1678,19 +1599,8 @@ app.delete("/api/road-entries/:id", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Entry not found" });
     }
     
-    // If the entry had an image, delete it from the filesystem
-    if (result.imagePath) {
-      const imagePath = path.join(STORAGE_DIR, result.imagePath);
-      try {
-        if (fs.existsSync(imagePath)) {
-          fs.unlinkSync(imagePath);
-          console.log(`Deleted image file: ${imagePath}`);
-        }
-      } catch (fileError) {
-        console.error(`Error deleting image file: ${fileError.message}`);
-        // Continue with the response even if file deletion fails
-      }
-    }
+    // Remove the stored image too (MongoDB GridFS)
+    await deleteImage(result.imagePath).catch((e) => console.error(`Error deleting image: ${e.message}`));
     
     console.log(`Successfully deleted road entry with ID: ${id}`);
     res.status(200).json({ message: "Entry deleted successfully" });
@@ -1795,19 +1705,8 @@ app.delete("/api/road-data/:id", requireAdmin, async (req, res) => {
       return res.status(404).json({ error: "Entry not found" });
     }
     
-    // If the entry had an image, delete it from the filesystem
-    if (result.imagePath) {
-      const imagePath = path.join(STORAGE_DIR, result.imagePath);
-      try {
-        if (fs.existsSync(imagePath)) {
-          fs.unlinkSync(imagePath);
-          console.log(`Deleted image file: ${imagePath}`);
-        }
-      } catch (fileError) {
-        console.error(`Error deleting image file: ${fileError.message}`);
-        // Continue with the response even if file deletion fails
-      }
-    }
+    // Remove the stored image too (MongoDB GridFS)
+    await deleteImage(result.imagePath).catch((e) => console.error(`Error deleting image: ${e.message}`));
     
     console.log(`Successfully deleted road entry with ID: ${id}`);
     res.status(200).json({ message: "Entry deleted successfully" });
@@ -2290,7 +2189,9 @@ app.post("/api/review-image-v2", requireAdmin, async (req, res) => {
         damageType: Array.isArray(damageType) ? damageType : [damageType || "pothole"],
         recommendedAction: recommendedAction || "",
         reviewDate: new Date(),
-        reviewerId: reviewerId
+        reviewerId: reviewerId,
+        notificationRead: false,
+        notificationCleared: false
       };
       
       console.log("Update data:", updateData);
@@ -2419,11 +2320,75 @@ app.post("/api/review-image-v2", requireAdmin, async (req, res) => {
     
     res.status(200).json({ 
       message: "Image review saved and notification sent",
-      updatedEntry: imageEntry
+      updatedEntry
     });
   } catch (error) {
     console.error("Error reviewing image:", error);
     res.status(500).json({ error: "Server error during image review" });
+  }
+});
+
+// --- User notifications (stored in MongoDB: derived from reviewed road entries) ---
+const toNotification = (e) => ({
+  id: String(e._id),
+  type: 'review',
+  title: 'Your Image Review Update',
+  message: `Your road image has been reviewed. Status: ${e.reviewStatus}`,
+  details: {
+    status: e.reviewStatus,
+    severity: e.severity,
+    notes: e.reviewNotes,
+    action: e.recommendedAction,
+    date: e.reviewDate ? new Date(e.reviewDate).toLocaleString() : undefined,
+    address: e.address,
+    reviewerId: e.reviewerId,
+    forUser: true,
+    forAdmin: false
+  },
+  imagePath: e.imagePath,
+  timestamp: e.reviewDate || e.timestamp,
+  read: !!e.notificationRead,
+  userId: e.userId
+});
+
+app.get("/api/notifications", requireAuth, async (req, res) => {
+  try {
+    const entries = await RoadEntry.find({ userId: req.auth.uid, reviewed: true, notificationCleared: { $ne: true } })
+      .sort({ reviewDate: -1 })
+      .limit(100)
+      .lean();
+    res.json(entries.map(toNotification));
+  } catch (error) {
+    console.error("Error loading notifications:", error);
+    res.status(500).json({ error: "Could not load notifications" });
+  }
+});
+
+// Mark one notification (body.id) or all of them as read
+app.post("/api/notifications/read", requireAuth, async (req, res) => {
+  try {
+    const filter = { userId: req.auth.uid, reviewed: true };
+    if (req.body?.id) {
+      if (!/^[0-9a-f]{24}$/i.test(String(req.body.id))) return res.status(400).json({ error: "Invalid ID format" });
+      filter._id = req.body.id;
+    }
+    await RoadEntry.updateMany(filter, { $set: { notificationRead: true } });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: "Could not update notifications" });
+  }
+});
+
+// Dismiss all of the user's notifications (the reviewed records themselves are kept)
+app.post("/api/notifications/clear", requireAuth, async (req, res) => {
+  try {
+    await RoadEntry.updateMany(
+      { userId: req.auth.uid, reviewed: true },
+      { $set: { notificationCleared: true, notificationRead: true } }
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: "Could not clear notifications" });
   }
 });
 
